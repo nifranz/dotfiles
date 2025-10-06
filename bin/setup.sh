@@ -125,6 +125,14 @@ install_casks(){
     brew install --cask brave-browser raycast iterm2 spotify visual-studio-code karabiner-elements
 }
 
+task install_music() {
+  load_brew || return 1
+  brew install --cask waves-central
+  brew install --cask ilok-license-manager
+  brew install --cask ableton-live-suite
+  brew install --cask native-access
+}
+
 task install_other
 install_other(){
     info installing TPM tmux plugin

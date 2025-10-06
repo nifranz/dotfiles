@@ -33,3 +33,5 @@ alias d-down='docker compose down'
 alias d-restart='docker compose down && docker compose up -d'
 
 alias neofetch="echo 'running hyfetch...'; hyfetch"
+
+alias printpath="echo $PATH | tr ':' '\n'"
