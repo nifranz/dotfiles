@@ -122,7 +122,7 @@ deps install_brew
 install_casks(){
     sudo -v
     load_brew || return 1
-    brew install --cask brave-browser raycast iterm2 spotify visual-studio-code karabiner-elements
+    brew install --cask keepassxc brave-browser raycast iterm2 spotify visual-studio-code karabiner-elements
 }
 
 task install_other
@@ -265,6 +265,7 @@ setup_fish_shell(){
     fi
     info installing fish tide
     run $FISH_BIN -c "fisher install IlanCosman/tide@v6" || return 1
+    run $FISH_BIN -c "tide configure --auto --style=Classic --prompt_colors='16 colors' --show_time='24-hour format' --classic_prompt_separators=Angled --powerline_prompt_heads=Sharp --powerline_prompt_tails=Flat --powerline_prompt_style='One line' --prompt_spacing=Compact --icons='Many icons' --transient=No"
 }
 
 ### ---------- groupings ----------
