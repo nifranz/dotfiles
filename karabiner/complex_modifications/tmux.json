@@ -1,0 +1,30 @@
+{
+    "title": "PowerKeys",
+    "rules": [
+        {
+            "description": "alt-space",
+            "manipulators": [
+                {
+                    "from": {
+                        "key_code": "left_command",
+                        "modifiers": {
+			    "mandatory": [
+				"left_control"
+                            ]
+			}
+                    },
+                    "to": [
+                        {
+                            "key_code": "spacebar",
+                            "modifiers": [
+                                "left_control"
+                            ]
+                        }
+                    ],
+                    "type": "basic"
+                }
+            ]
+        }
+    ]
+}
+
