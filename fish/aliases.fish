@@ -3,7 +3,7 @@
 
 # command aliases
 alias defaulteditor="code"
-alias vsc="code"
+alias vsc="codium"
 alias g="git"
 alias gcm="git commit -m"
 alias ga="git add -A"
@@ -19,6 +19,7 @@ alias rmnode="rm -rf package-lock.json package.json node_modules"
 alias chx="chmod +x"
 alias rvsc="rcode"
 alias o="open ."
+alias lgit="lazygit"
 
 # exa aliases
 
@@ -35,3 +36,4 @@ alias d-restart='docker compose down && docker compose up -d'
 alias neofetch="echo 'running hyfetch...'; hyfetch"
 
 alias printpath="echo $PATH | tr ':' '\n'"
+alias ssh-up="ssh -J nifranz@sshgateway.uni-potsdam.de"

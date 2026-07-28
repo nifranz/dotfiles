@@ -15,10 +15,16 @@ end
 export tide_git_icon=''
 
 if status is-interactive
+    and not set -q VSCODE
     and not set -q TMUX
     and type -q tmux
 
-    exec tmux
+    if tmux has-session 2>/dev/null
+        exec tmux attach
+    else
+        exec tmux new
+    end
+
 end
 set -U fish_greeting
 set -U fish_greeting 'Hello, Worlds!'
