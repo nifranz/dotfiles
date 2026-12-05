@@ -1,0 +1,9 @@
+onboarding = false
+[keys]
+prefix = "cmd+k"
+
+new_tab = "cmd+t"
+switch_tab = "cmd+1..9"
+switch_workspace = "alt+1..9"
+toggle_sidebar = "cmd+b"
+resize_mode = "cmd+r"
