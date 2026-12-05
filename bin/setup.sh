@@ -113,7 +113,7 @@ task install_cli "Install CLI tools"
 deps install_brew brew_taps
 install_cli(){
   load_brew || return 1
-  run brew install fish tmux git wget neovim helix node hyfetch || return 1
+  run brew install fish herdr git wget neovim helix node hyfetch || return 1
   run brew install --cask font-hack-nerd-font || return 1
 }
 
@@ -122,10 +122,11 @@ deps install_brew
 install_casks(){
     sudo -v
     load_brew || return 1
-    brew install --cask keepassxc brave-browser raycast iterm2 spotify visual-studio-code karabiner-elements
+    brew install --cask keepassxc brave-browser raycast ghostty spotify visual-studio-code karabiner-elements
 }
 
-task install_music() {
+task install_music "Install Music Apps"
+install_music(){
   load_brew || return 1
   brew install --cask waves-central
   brew install --cask ilok-license-manager
@@ -147,16 +148,24 @@ install_other(){
 # 4) Dotfiles setup (unrelated to brew)
 task setup_dotfiles "Symlink dotfiles"
 setup_dotfiles(){
-  run mkdir -p "$HOME/.config $HOME/dev/config $HOME/dev/ressources $HOME/dev/projects $HOME/dev/uni" || return 1
+  run mkdir -p "$HOME/.config" "$HOME/dev/config" "$HOME/dev/tools" "$HOME/dev/projects" || return 1
+  if [[ ! -d "$HOME/.dotfiles" ]]; then
+    info $HOME/.dotilfes does not exist. Copying script root directory ${PWD##*/dotfiles/} to $HOME/.dotfiles... || return 1
+    cp -R ${PWD##*/dotfiles/} $HOME/.dotfiles
+  else
+    warn $HOME/.dotfiles already exists. It may differ from this dotfiles directory \(${PWD##*/dotfiles/}\).
+  fi
   run ln -svf "$HOME/.dotfiles/" "$HOME/dev/config/dotfiles" || return 1
   
   info configuring git files ...
-  run mv "$HOME/.gitconfig" "$HOME/.gitconfig.bak" || return 1
+  if [[ -f "$HOME/.gitconfig" ]]; then
+    run mv "$HOME/.gitconfig" "$HOME/.gitconfig.bak" || return 1
+  fi
   run ln -sv "$HOME/.dotfiles/git/.gitconfig" "$HOME/.gitconfig" || return 1
 
-  info setting up tmux files ...
-  run ln -svf "$HOME/.dotfiles/tmux" "$HOME/.tmux" || return 1
-  run ln -svf "$HOME/.dotfiles/tmux/tmux.conf" "$HOME/.tmux.conf" || return 1
+  #info setting up tmux files ...
+  #run ln -svf "$HOME/.dotfiles/tmux" "$HOME/.tmux" || return 1
+  #run ln -svf "$HOME/.dotfiles/tmux/tmux.conf" "$HOME/.tmux.conf" || return 1
 
   info setting up helix files ...
   run mkdir -p "$HOME/.config/helix/" || return 1
@@ -177,7 +186,7 @@ setup_dotfiles(){
   return 0
 }
 
-task macos_defaults "Set macOS defaults (Dock, Finder, etc)"
+task macos_defaults
 macos_defaults(){
     if [[ $(uname) != "Darwin" ]]; then
         err "MacOS defaults can only be set on MacOS"
