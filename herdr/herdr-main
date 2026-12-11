@@ -1,0 +1,81 @@
+#!/bin/sh
+# herdr-main: per-tab primary pane with automatic "secondary" return pane.
+#
+#   herdr-main set   -> make the focused pane the primary pane of this tab
+#   herdr-main zoom  -> if not zoomed into the primary: remember the focused pane
+#                       as secondary (unless it is the primary) and zoom the primary.
+#                       if zoomed into the primary: unzoom and focus the secondary.
+#   herdr-main show  -> print primary/secondary of this tab (for debugging)
+#
+# State: one line per tab, "<tab_id> <primary> <secondary>", in
+# ${XDG_STATE_HOME:-~/.local/state}/herdr-main-panes
+set -eu
+
+state="${XDG_STATE_HOME:-$HOME/.local/state}/herdr-main-panes"
+mkdir -p "$(dirname "$state")"
+touch "$state"
+herdr="${HERDR_BIN_PATH:-herdr}"
+tab="${HERDR_ACTIVE_TAB_ID:?run this from a herdr keybinding}"
+active="${HERDR_ACTIVE_PANE_ID:?run this from a herdr keybinding}"
+
+field() { awk -v t="$tab" -v n="$1" '$1 == t { print $n }' "$state"; }
+
+save() { # save <primary> <secondary>
+  tmp="$state.$$"
+  awk -v t="$tab" '$1 != t' "$state" > "$tmp"
+  printf '%s %s %s\n' "$tab" "$1" "${2:--}" >> "$tmp"
+  mv "$tmp" "$state"
+}
+
+main=$(field 2)
+sec=$(field 3)
+[ "$sec" = "-" ] && sec=""
+
+case "${1:-zoom}" in
+  set)
+    [ "$sec" = "$active" ] && sec=""
+    save "$active" "$sec"
+    ;;
+
+  show)
+    echo "tab=$tab primary=${main:-none} secondary=${sec:-none}"
+    ;;
+
+  zoom)
+    # No primary in this tab: behave like the normal zoom.
+    if [ -z "$main" ]; then
+      exec "$herdr" pane zoom "$active" --toggle >/dev/null
+    fi
+
+    layout=$("$herdr" pane layout --pane "$active")
+    zoomed=$(printf '%s' "$layout" | jq -r '.result.layout.zoomed')
+    focused=$(printf '%s' "$layout" | jq -r '.result.layout.focused_pane_id')
+
+    if [ "$zoomed" = "true" ] && [ "$focused" = "$main" ]; then
+      # Zoomed into the primary -> unzoom and go back to the secondary.
+      # (pane zoom <id> moves focus to <id> before applying the mode.)
+      if [ -n "$sec" ] && "$herdr" pane zoom "$sec" --off >/dev/null 2>&1; then
+        :
+      else
+        "$herdr" pane zoom "$main" --off >/dev/null   # secondary gone: just unzoom
+      fi
+    else
+      # Coming from another pane -> it becomes the secondary.
+      if [ "$active" != "$main" ]; then
+        sec="$active"
+        save "$main" "$sec"
+      fi
+      if ! "$herdr" pane zoom "$main" --on >/dev/null 2>&1; then
+        # Primary was closed: forget it and fall back to normal zoom.
+        awk -v t="$tab" '$1 != t' "$state" > "$state.$$" && mv "$state.$$" "$state"
+        exec "$herdr" pane zoom "$active" --toggle >/dev/null
+      fi
+    fi
+    ;;
+
+  *)
+    echo "usage: herdr-main set|zoom|show" >&2
+    exit 2
+    ;;
+esac
+
