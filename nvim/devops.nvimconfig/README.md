@@ -35,7 +35,7 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 |---|---|
 | Cmd+1…9 | Go to buffer N (numbers shown in the top bar) |
 | Cmd+W / Cmd+S | Close buffer / save |
-| Cmd+B | Toggle sidebar: file tree on top, git changes below |
+| Cmd+B | Sidebar: opens + focuses the file tree; closes it only when focus is already there |
 | Cmd+Shift+E / Cmd+Shift+G | Focus file tree / git changes |
 | Cmd+P | Find file |
 | Cmd+Shift+F | Search in files (ripgrep) |
@@ -55,7 +55,7 @@ Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d`
 **Git changes panel** (lists every repo under the folder you started `nvim` in, up to 4 levels deep):
 `Enter` open with side-by-side diff vs HEAD, `o` open only, `s` stage, `u` unstage, `r` refresh, `q` close.
 
-**File tree** (nvim-tree): `a` new file/folder, `r` rename, `d` delete, `c`/`p` copy/paste, `g?` help.
+**File tree** (nvim-tree): `l` open/expand, `h` collapse/close, `a` new file/folder, `r` rename, `d` delete, `c`/`p` copy/paste, `g?` help. The selected row gets a VS Code style background highlight and no caret cursor.
 
 ## Filetype detection
 
