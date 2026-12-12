@@ -49,3 +49,15 @@ k9s:
       critical: 90
       warn: 70
   defaultView: ""
+aliases:
+  aa:
+    resource: applications.argoproj.io
+  as:
+    resource: applicationsets.argoproj.io
+  proj:
+    resource: appprojects.argoproj.io
+  es:
+    resource: externalsecrets.external-secrets.io
+  css:
+    resource: clustersecretstores.external-secrets.io
+
