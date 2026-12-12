@@ -228,12 +228,67 @@ end, {})
 require('gitsigns').setup({})
 require('render-markdown').setup({})
 require('nvim-tree').setup({
-  view = { width = 34 },
+  view = { width = 34, cursorline = true }, -- highlight the whole current row, not just the cursor
   sync_root_with_cwd = true,
   update_focused_file = { enable = true },
   renderer = { group_empty = true },
   git = { enable = true, ignore = false }, -- show git-ignored files too, just dimmed
   filters = { dotfiles = false },
+  on_attach = function(bufnr)
+    local api = require('nvim-tree.api')
+    api.map.on_attach.default(bufnr) -- keep all the default nvim-tree keys
+    local function opts(desc)
+      return { desc = 'nvim-tree: ' .. desc, buffer = bufnr, noremap = true, silent = true, nowait = true }
+    end
+    -- VS Code style: l opens/expands, h closes/collapses
+    vim.keymap.set('n', 'l', api.node.open.edit, opts('Open'))
+    vim.keymap.set('n', 'h', function()
+      local node = api.tree.get_node_under_cursor()
+      if node and node.type == 'directory' and node.open then
+        api.node.navigate.parent_close(node) -- collapse the open folder, cursor stays on it
+      else
+        api.node.navigate.parent(node)       -- file or closed folder: move up, leave it open
+      end
+    end, opts('Close'))
+  end,
+})
+
+-- VS Code style selection in the tree: a full-row background instead of just the cursor.
+-- nvim-tree maps its window's CursorLine to NvimTreeCursorLine, so overriding that group
+-- affects the sidebar only. It defines the group with `:hi def`, so this definition wins;
+-- re-apply after :colorscheme, which clears all highlights.
+local frappe = require('catppuccin.palettes').get_palette('frappe')
+
+local function tree_selection_highlight()
+  vim.api.nvim_set_hl(0, 'NvimTreeCursorLine', { bg = frappe.surface1 })
+end
+tree_selection_highlight()
+vim.api.nvim_create_autocmd('ColorScheme', { callback = tree_selection_highlight })
+
+-- Hide the caret in the tree (VS Code shows no cursor in the explorer; the row
+-- highlight is the selection). 'guicursor' is global, so it points at a dedicated
+-- group whose blend we toggle as focus enters/leaves the tree; elsewhere the group
+-- is empty and the cursor keeps the terminal's default color.
+--
+-- Caveat: the TUI only hides the cursor when the group named in 'guicursor' has
+-- blend=100 *and* a real color. hl_get_syn_attr() ignores a group whose sole
+-- attribute is blend, so a blend-only group collapses to attr 0 and the terminal
+-- is never told to hide the cursor. The in-tree definition therefore also carries
+-- a color (the row highlight, so the caret stays invisible even on a terminal that
+-- ignores blend). Leaving the tree sets the group to {} -- nvim_set_hl replaces the
+-- whole definition, clearing color and blend -- so the default cursor returns.
+vim.api.nvim_set_hl(0, 'UICursor', {})
+vim.opt.guicursor:append('a:UICursor')
+vim.api.nvim_create_autocmd({ 'WinEnter', 'ColorScheme' }, {
+  callback = function()
+    local is_tree = require('nvim-tree.api').tree.is_tree_buf(vim.api.nvim_get_current_buf())
+    if is_tree then
+      vim.api.nvim_set_hl(0, 'UICursor',
+        { fg = frappe.surface1, bg = frappe.surface1, blend = 100 })
+    else
+      vim.api.nvim_set_hl(0, 'UICursor', {})
+    end
+  end,
 })
 
 ---------------------------------------------------------------------------
@@ -287,7 +342,16 @@ end
 ---------------------------------------------------------------------------
 -- 8. Sidebar (Cmd+B): file tree
 ---------------------------------------------------------------------------
-local function sidebar_toggle() require('nvim-tree.api').tree.toggle({ focus = false }) end
+-- Cmd+B: always move focus to the sidebar, opening it if needed; it only closes
+-- when the focus is already on it (so you never lose the tree by accident).
+local function sidebar_toggle()
+  local api = require('nvim-tree.api')
+  if api.tree.is_visible() and api.tree.is_tree_buf(vim.api.nvim_get_current_buf()) then
+    api.tree.close()
+  else
+    api.tree.open() -- opens if closed, otherwise just moves focus there (current file revealed)
+  end
+end
 
 -- Quitting the last real window also closes the tree, so :q exits Neovim.
 vim.api.nvim_create_autocmd('QuitPre', {
