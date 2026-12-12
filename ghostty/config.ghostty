@@ -1,8 +1,8 @@
 # -- look and feel
 window-padding-x = 5
 theme = Catppuccin Frappe
-background-blur = 20
-background-opacity = .93
+background-blur = 40
+background-opacity = .95
 macos-icon = custom
 macos-custom-icon = /Users/n.franz/dev/config/dotfiles/ghostty/catppuccin_terminal.icns
 
