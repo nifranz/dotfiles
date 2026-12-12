@@ -393,6 +393,21 @@ local function git_overview()
 end
 
 ---------------------------------------------------------------------------
+-- 8c. Recent projects: `nvim <dir>` opens the dir as a workspace (it becomes
+--     the cwd, the tree roots there, the dir is remembered); a bare `nvim`
+--     shows a picker of recent dirs with the start dir pinned on top.
+--     Logic lives in lua/recent.lua.
+---------------------------------------------------------------------------
+local recent = require('recent')
+
+vim.api.nvim_create_autocmd('VimEnter', {
+  callback = function() recent.on_startup() end,
+})
+
+vim.api.nvim_create_user_command('Recent', function() recent.pick() end,
+  { desc = 'Open a recent project dir' })
+
+---------------------------------------------------------------------------
 -- 9. Keymaps (VS Code style)
 ---------------------------------------------------------------------------
 local map = vim.keymap.set
@@ -411,6 +426,7 @@ dmap('n', 'b', sidebar_toggle, 'Toggle sidebar')
 dmap('n', 'S-e', function() require('nvim-tree.api').tree.open({ find_file = true }) end, 'Focus file tree')
 dmap('n', 'S-g', git_overview, 'Git overview (pick repo)')
 dmap('n', 'p', fzf.files, 'Find file')
+dmap('n', 'r', recent.pick, 'Recent projects')
 dmap('n', 'S-p', fzf.commands, 'Command palette')
 dmap('n', 'S-f', fzf.live_grep, 'Search in files')
 dmap('n', 'S-o', fzf.lsp_document_symbols, 'Go to symbol in file')
