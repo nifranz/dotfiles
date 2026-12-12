@@ -1,6 +1,6 @@
 # Minimal DevOps Neovim config
 
-Two files, 9 plugins, Neovim 0.12+ (uses the built-in `vim.pack`, so there's no plugin manager to install).
+Two files, 11 plugins, Neovim 0.12+ (uses the built-in `vim.pack`, so there's no plugin manager to install).
 
 ```
 ~/.config/nvim/
@@ -51,14 +51,31 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | Cmd+Shift+V | Toggle rendered markdown |
 | F2 / F12 / K | Rename / go to definition / hover docs |
 | `]h` `[h` | Next / previous changed hunk |
+| `ln` / `:ln` | Toggle line numbers — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute |
 | `<Space>hp` `hs` `hr` `hd` | Preview / stage / reset hunk, diff file vs HEAD |
+| `<Space>gd` / `<Space>gf` | Diff all changes side by side / commit history of the current file (Diffview) — one view per repo; `q` closes it all |
 
 Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d` `[d` next/previous diagnostic.
 
 **Git changes panel** (lists every repo under the folder you started `nvim` in, up to 4 levels deep):
 `Enter` open with side-by-side diff vs HEAD, `o` open only, `s` stage, `u` unstage, `r` refresh, `q` close.
 
-**File tree** (nvim-tree): `l` open/expand, `h` collapse/close, `a` new file/folder, `r` rename, `d` delete, `c`/`p` copy/paste, `g?` help. The selected row gets a VS Code style background highlight and no caret cursor.
+**Diff view** (Diffview, `<Space>gd`/`<Space>gf`): at most one view per repo — pressing the
+key again focuses the existing view, and asking for the other kind (history vs working diff)
+replaces it instead of spawning more tabpages. The panel lists Staged changes above Changes,
+and navigation follows that order — `j`/`k`, the arrow keys and `<Tab>` all move staged-first,
+so crossing the section border goes the way the list reads. Files are always shown in full —
+unchanged regions are never folded. Review is read-only:
+HEAD and INDEX panes are forced non-writable (upstream lets `:w` on the index pane re-stage
+the file), while the worktree side of an unstaged file stays editable because it is the live
+file. The view's tabpage is sealed against buffer switching: buffer-line clicks, `Cmd+1..9`,
+the file pickers (`Cmd+E/P/R/T`, `Cmd+Shift+G/O/M`, `F12`) refuse to run inside it (a switch
+would replace a diff window's buffer and tear the review apart). `Cmd+B` toggles the view's
+own file-list panel — hidden → shown + focused, focused → hidden, exactly like the tree
+(width-matched at 34; `Enter` opens the diff, `<Tab>` cycles). Closing any piece of the view
+— `q`, `Cmd+W`, `:q`, `:close` — closes the whole view, never a half of it.
+
+**File tree** (nvim-tree): `l` open/expand, `h` collapse/close, `a` new file/folder, `r` rename, `d` delete, `c`/`p` copy/paste, `g?` help. The selected row gets a VS Code style background highlight and no caret cursor. Git changes show as VS Code style badges right-aligned at the end of the row — `U` untracked, `M` modified, `A` added, `R` renamed, `D` deleted, `!` conflict — with a dot on folders that contain changes (coloured like their most urgent change inside) and a dim dot on git-ignored files. File and folder names carry the same status colour as their badge.
 
 ## Workspaces & recent projects
 
@@ -94,5 +111,6 @@ ArgoCD and other CRDs don't have a schema the YAML server can guess. Add this at
 
 ## Commands
 
-`:Recent` recent projects picker · `:DevopsInstall` install servers · `:FormatToggle` format on save on/off (YAML and markdown are never auto-formatted) ·
+`:Recent` recent projects picker · `:DevopsInstall` install servers · `:FormatToggle` format on save on/off (YAML and markdown are never auto-formatted) · `:ln` toggle line-number style ·
+`:DiffviewOpen` all changes side by side · `:DiffviewFileHistory %` file history ·
 `:lua vim.pack.update()` update plugins · `:Mason` manage servers · `:checkhealth` diagnose.
