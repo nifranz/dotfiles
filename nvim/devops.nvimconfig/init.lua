@@ -11,7 +11,7 @@ vim.g.mapleader = ' '                               -- only used for a few rarel
 vim.g.loaded_netrw, vim.g.loaded_netrwPlugin = 1, 1 -- nvim-tree replaces netrw
 
 local o = vim.opt
-o.number = true
+o.number, o.relativenumber = false, true -- relative by default; `ln` or `:Ln` toggles
 o.signcolumn = 'yes'
 o.cursorline = true
 o.mouse = 'a'
@@ -28,10 +28,30 @@ o.list = true -- show tabs and trailing spaces, which break YAML
 o.listchars = { tab = '» ', trail = '·', nbsp = '␣' }
 o.completeopt = { 'menuone', 'noselect', 'popup' }
 
+-- Flip between absolute line numbers and relative ones (cursor line shows 0,
+-- its neighbours 1,2,3, …). Window-local like Vim's own options; the file tree
+-- keeps its numbers off. `:Ln`, typing `:ln` and the `ln` key all do the same.
+local function toggle_line_numbers()
+  if vim.bo.filetype == 'NvimTree' then return end
+  vim.wo.relativenumber = not vim.wo.relativenumber
+  vim.wo.number = not vim.wo.relativenumber
+  vim.notify('Line numbers: ' .. (vim.wo.number and 'absolute' or 'relative'))
+end
+-- Neovim refuses user-command names that don't start with an uppercase letter
+-- (E5113 / E183), so the command itself is `:Ln`; this maps typing `:ln<CR>`
+-- onto it. The guard leaves `ln` untouched anywhere else on the command line
+-- (e.g. inside a search pattern), so only a bare `:ln` becomes the command.
+vim.keymap.set('c', 'ln', function()
+  if vim.fn.getcmdline() == ':ln' then return '<C-c>:Ln<CR>' end
+  return 'ln'
+end, { expr = true, desc = 'Type :ln for the line-number toggle' })
+vim.api.nvim_create_user_command('Ln', toggle_line_numbers,
+  { desc = 'Toggle absolute/relative line numbers' })
+
 vim.diagnostic.config({ virtual_text = true, severity_sort = true })
 
 ---------------------------------------------------------------------------
--- 2. Plugins (9 in total)
+-- 2. Plugins (11 in total)
 ---------------------------------------------------------------------------
 -- Recompile treesitter parsers whenever nvim-treesitter itself updates.
 vim.api.nvim_create_autocmd('PackChanged', {
@@ -57,6 +77,7 @@ vim.pack.add({
   gh('nvim-tree/nvim-tree.lua'),                                     -- file tree
   gh('nvim-tree/nvim-web-devicons'),                                 -- icons (Ghostty ships Nerd Font symbols)
   gh('lewis6991/gitsigns.nvim'),                                     -- git gutter + side-by-side diff
+  gh('sindrets/diffview.nvim'),                                      -- side-by-side diff review of all changes
   gh('MeanderingProgrammer/render-markdown.nvim'),                   -- markdown preview in the editor
   { src = gh('catppuccin/nvim'),                 name = 'catppuccin' }, -- colorscheme
 })
@@ -227,11 +248,312 @@ end, {})
 ---------------------------------------------------------------------------
 require('gitsigns').setup({})
 require('render-markdown').setup({})
+
+-- VS Code-style diff review: :DiffviewOpen puts every change -- modified, staged,
+-- untracked, conflicts -- in one tabpage: file list on the left, side-by-side
+-- old|new diff on the right. enhanced_diff_hl highlights changed words inside a
+-- line, like VS Code. In the view: <Tab>/<S-Tab> next/prev file, g? help, q close.
+require('diffview').setup({
+  enhanced_diff_hl = true,
+  -- pixel-match the nvim-tree sidebar (width 34) so the two left panels read as
+  -- one column; deep-merged, so diffview's other file_panel defaults stay
+  file_panel = { win_config = { width = 34 } },
+  view = {
+    -- layouts stay at their defaults (diff2_horizontal = side by side)
+    default      = { disable_diagnostics = true, winbar_info = true },
+    file_history = { disable_diagnostics = true, winbar_info = true },
+  },
+  keymaps = {
+    -- diffview ships no close key; q is the VS Code habit
+    view               = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
+    file_panel         = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
+    file_history_panel = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
+  },
+})
+
+-- Workaround for an upstream diffview bug (job.lua Job:line_reader @ 4516612):
+-- vim.split() leaves a trailing "" when a chunk ends with "\n" and line_reader
+-- emits it as a phantom blank line; its buffered-mode twin process_chunks()
+-- strips that element, line_reader doesn't. git log writes a commit header
+-- before its diff stats, so :DiffviewFileHistory output arrives in 2+ chunks;
+-- the phantom lands mid-commit, shifts subject/stats up by one line, and the
+-- commit is silently dropped ("Encountered commit with no file data" in the
+-- log) -- usually the newest one, or the only one in a young repo. Replaces
+-- the method with the fix process_chunks already has; the guard makes it a
+-- no-op if upstream changes the signature. Remove once the fix ships.
+do
+  local Job = require('diffview.job').Job
+
+  if type(Job) == 'table' and type(Job.line_reader) == 'function' then
+    Job.line_reader = function(self, pipe, out, line_listeners)
+      local line_buffer
+
+      return function(err, data)
+        if err then
+          DiffviewGlobal.logger:error('[Job:line_reader()] ' .. err)
+        end
+
+        if data then
+          local has_eol = data:sub(-1) == '\n'
+          local lines = vim.split(data, '\r?\n')
+
+          -- the fix: drop the trailing "" vim.split leaves after a final "\n"
+          if has_eol then
+            lines[#lines] = nil
+          end
+
+          lines[1] = (line_buffer or '') .. lines[1]
+          line_buffer = nil
+
+          for i, line in ipairs(lines) do
+            if not has_eol and i == #lines then
+              line_buffer = line
+            else
+              out[#out + 1] = line
+
+              if line_listeners then
+                for _, listener in ipairs(line_listeners) do
+                  listener(nil, line, self)
+                end
+              end
+            end
+          end
+        else
+          if line_buffer then
+            out[#out + 1] = line_buffer
+
+            if line_listeners then
+              for _, listener in ipairs(line_listeners) do
+                listener(nil, line_buffer, self)
+              end
+            end
+          end
+
+          -- inlined try_close(); job.lua keeps its own copy file-local
+          if pipe and not pipe:is_closing() then
+            pipe:close()
+          end
+        end
+      end
+    end
+  end
+end
+
+-- Diffview UX divergences @ pinned 4516612 (each wrap is guarded and goes
+-- inert if upstream reshapes the internals it touches):
+--  1. Always show the full file. Diff windows run in real diff mode
+--     (foldmethod=diff, foldlevel=0), so nvim natively folds every unchanged
+--     region away -- a one-line change hides most of a long file. Turn
+--     folding off right after diffview applies its window options; diff
+--     highlighting comes from 'diff', not folds, and is untouched. The live
+--     worktree pane keeps the user's own fold settings: diffview snapshots
+--     them before applying its own, and restores them when the view closes.
+--  2. The review is read-only. Stage-0 (INDEX) blobs are created modifiable
+--     with a BufWriteCmd that re-stages whatever :w writes -- an accident
+--     waiting to happen (the staged file's right pane is exactly such a
+--     blob). Force every diffview:// blob buffer back to diffview's own safe
+--     defaults the first time it is shown, and drop the staging hook; the
+--     view's own buffers (shared null buffer, panels) are left alone. The
+--     worktree side of an unstaged file is the live file buffer and stays
+--     editable on purpose.
+--  3. Staged changes on top. The file panel hardcodes Conflicts, Working,
+--     Staged; VS Code's SCM lists Staged above Changes. Swap the two sections
+--     at schema level and keep <Tab>/<S-Tab> order in sync by entry kind.
+--     The panel's j/k cursor constraint is built from the section components
+--     before any layout exists (their lstart is still -1), so its internal
+--     sort is a no-op and border crossings would follow the old section
+--     order -- hand the constraint the sections in render-tree order instead,
+--     which is the display order.
+do
+  local ok_win, win_mod = pcall(require, 'diffview.scene.window')
+  if ok_win and win_mod.Window and win_mod.Window.apply_file_winopts then
+    local orig_afw = win_mod.Window.apply_file_winopts
+    win_mod.Window.apply_file_winopts = function(self)
+      orig_afw(self)
+      if self:is_valid() then
+        vim.wo[self.id].foldenable = false
+      end
+    end
+  end
+
+  vim.api.nvim_create_autocmd('BufWinEnter', {
+    pattern = 'diffview://*',
+    callback = function(args)
+      local nm = vim.api.nvim_buf_get_name(args.buf)
+      -- diffview's own buffers share the scheme: never touch the null buffer
+      -- or the panels, only the blob buffers being reviewed
+      if nm == 'diffview://null' or nm:find('/panels/') then return end
+      local bo = vim.bo[args.buf]
+      if bo.buftype == '' then bo.buftype = 'nowrite' end -- stage-0 blobs ship writable
+      bo.modifiable = false
+      pcall(vim.api.nvim_clear_autocmds, { event = 'BufWriteCmd', buffer = args.buf })
+    end,
+  })
+
+  local ok_rd, renderer = pcall(require, 'diffview.renderer')
+  if ok_rd and renderer.RenderData and renderer.RenderData.create_component then
+    local orig_cc = renderer.RenderData.create_component
+    renderer.RenderData.create_component = function(self, schema, ...)
+      if type(schema) == 'table' then
+        local wi, si
+        for i, sec in ipairs(schema) do
+          if type(sec) == 'table' then
+            if sec.name == 'working' then
+              wi = i
+            elseif sec.name == 'staged' then
+              si = i
+            end
+          end
+        end
+        if wi and si and wi < si then schema[wi], schema[si] = schema[si], schema[wi] end
+      end
+      return orig_cc(self, schema, ...)
+    end
+  end
+
+  local ok_fp, file_panel = pcall(require, 'diffview.scene.views.diff.file_panel')
+  if ok_fp and file_panel.FilePanel and file_panel.FilePanel.ordered_file_list then
+    local orig_ofl = file_panel.FilePanel.ordered_file_list
+    file_panel.FilePanel.ordered_file_list = function(self)
+      local list = orig_ofl(self)
+      local rank = { conflicting = 1, staged = 2, working = 3 }
+      local out = {}
+      for _, r in ipairs({ 1, 2, 3, 9 }) do
+        for _, f in ipairs(list) do
+          if (rank[f.kind] or 9) == r then out[#out + 1] = f end
+        end
+      end
+      return out
+    end
+  end
+
+  if ok_rd and renderer.create_cursor_constraint then
+    local orig_ccc = renderer.create_cursor_constraint
+    renderer.create_cursor_constraint = function(components)
+      if type(components) == 'table' and #components > 1 then
+        local keyed = {}
+        for _, comp in ipairs(components) do
+          -- section comp (the "files" list) -> its section -> tree root; the
+          -- root's child order is the order the sections render in
+          local section = comp.parent or comp
+          local root = section
+          while root.parent do root = root.parent end
+          local pos = math.huge
+          for i, sib in ipairs(root.components or {}) do
+            if sib == section then pos = i break end
+          end
+          keyed[#keyed + 1] = { pos = pos, seq = #keyed + 1, comp = comp }
+        end
+        table.sort(keyed, function(a, b)
+          if a.pos ~= b.pos then return a.pos < b.pos end
+          return a.seq < b.seq
+        end)
+        local ordered = {}
+        for i, e in ipairs(keyed) do ordered[i] = e.comp end
+        components = ordered
+      end
+      return orig_ccc(components)
+    end
+  end
+end
+
+-- VS Code style git badges: nvim-tree's own git glyph icons (★ ✗ …) are gone,
+-- replaced by a coloured letter right-aligned at the end of the row --
+-- U ntracked, M odified, A dded, R enamed, D eleted, ! conflict -- plus a dot
+-- on folders that contain changes (see design_vscode_treefolder_git.png).
+-- The badge letter, the file/folder name and the folder dot all share one
+-- status colour. Implemented as a custom nvim-tree decorator; the builtin
+-- "Git" decorator is left out of renderer.decorators so its glyphs never render.
+local GitBadges = require('nvim-tree.api').Decorator:extend()
+
+-- Porcelain XY -> badge letter (X = staged, Y = worktree; `man git-status`).
+-- Worktree changes win over staged ones; untracked and conflicts override all.
+-- Codes outside this table simply get no badge.
+local BADGES = {
+  ['??'] = 'U', [' A'] = 'U',
+  [' M'] = 'M', ['MM'] = 'M', ['AM'] = 'M', ['CM'] = 'M', [' T'] = 'M', ['M '] = 'M',
+  [' C'] = 'M', ['T '] = 'M', ['TM'] = 'M', ['DA'] = 'M',
+  ['A '] = 'A', ['C '] = 'A',
+  ['R '] = 'R', ['RM'] = 'R', [' R'] = 'R',
+  [' D'] = 'D', ['D '] = 'D', ['DD'] = 'D', ['AD'] = 'D', ['MD'] = 'D', ['RD'] = 'D',
+  ['UU'] = '!', ['AA'] = '!', ['AU'] = '!', ['UA'] = '!', ['UD'] = '!', ['DU'] = '!',
+}
+local BADGE_HL = {
+  U = 'TreeGitUntracked', M = 'TreeGitModified', A = 'TreeGitAdded',
+  R = 'TreeGitRenamed', D = 'TreeGitDeleted', ['!'] = 'TreeGitConflict',
+}
+
+-- When a folder holds several kinds of change, its name and dot take the
+-- colour of the most urgent one: conflict > deleted > modified > renamed >
+-- untracked > added.
+local URGENCY = { ['!'] = 1, D = 2, M = 3, R = 4, U = 5, A = 6 }
+
+---@param dir nvim_tree.git.Status.dir aggregation of a folder's contents
+---@return string? badge letter of the most urgent change inside
+local function dir_badge(dir)
+  local best
+  local function scan(xys)
+    for _, xy in pairs(xys or {}) do
+      local ch = BADGES[xy]
+      if ch and (not best or URGENCY[ch] < URGENCY[best]) then best = ch end
+    end
+  end
+  scan(dir.direct)
+  scan(dir.indirect)
+  return best
+end
+
+function GitBadges:new()
+  -- 'name': colour file/folder text like the badge; the badge itself is
+  -- placed by icons() below, so the icon keeps its Nerd Font colour.
+  self.enabled, self.highlight_range, self.icon_placement = true, 'name', 'right_align'
+end
+
+---@param status nvim_tree.git.Status
+---@return string? highlight group for name and badge
+local function status_hl(status)
+  local badge = BADGES[status.file or '']
+  if badge then return BADGE_HL[badge] end
+  if status.file == '!!' then return 'TreeGitIgnored' end
+  local ch = status.dir and dir_badge(status.dir)
+  if ch then return BADGE_HL[ch] end
+  return nil
+end
+
+---@param node nvim_tree.api.Node
+---@return string? highlight group for the file/folder name
+function GitBadges:highlight_group(node)
+  return node.git_status and status_hl(node.git_status) or nil
+end
+
+---@param node nvim_tree.api.Node
+---@return nvim_tree.api.highlighted_string[]?
+function GitBadges:icons(node)
+  local status = node.git_status
+  if not status then return nil end
+  local badge = BADGES[status.file or '']
+  if badge then
+    return { { str = badge, hl = { BADGE_HL[badge] } } }
+  end
+  if status.file == '!!' then -- ignored files stay quiet: dim dot
+    return { { str = '·', hl = { 'TreeGitIgnored' } } }
+  end
+  local ch = status.dir and dir_badge(status.dir) -- folders: dot like their contents
+  if ch then
+    return { { str = '●', hl = { BADGE_HL[ch] } } }
+  end
+  return nil
+end
+
 require('nvim-tree').setup({
   view = { width = 34, cursorline = true }, -- highlight the whole current row, not just the cursor
   sync_root_with_cwd = true,
   update_focused_file = { enable = true },
-  renderer = { group_empty = true },
+  -- builtin decorators, minus "Git" (its glyphs are replaced by GitBadges)
+  renderer = {
+    group_empty = true,
+    decorators = { 'Open', 'Hidden', 'Modified', 'Bookmark', 'Diagnostics', 'Copied', 'Cut', GitBadges },
+  },
   git = { enable = true, ignore = false }, -- show git-ignored files too, just dimmed
   filters = { dotfiles = false },
   on_attach = function(bufnr)
@@ -259,8 +581,24 @@ require('nvim-tree').setup({
 -- re-apply after :colorscheme, which clears all highlights.
 local frappe = require('catppuccin.palettes').get_palette('frappe')
 
+-- Colours for the git badges above, VS Code style: untracked/added green,
+-- modified amber, renamed peach, deleted red, conflicts mauve. Only ignored
+-- files stay dim, so they never shout over real changes.
+local tree_git_badges = {
+  TreeGitUntracked = frappe.green,
+  TreeGitAdded = frappe.green,
+  TreeGitModified = frappe.yellow,
+  TreeGitRenamed = frappe.peach,
+  TreeGitDeleted = frappe.red,
+  TreeGitConflict = frappe.mauve,
+  TreeGitIgnored = frappe.overlay0,
+}
+
 local function tree_selection_highlight()
   vim.api.nvim_set_hl(0, 'NvimTreeCursorLine', { bg = frappe.surface1 })
+  for group, fg in pairs(tree_git_badges) do
+    vim.api.nvim_set_hl(0, group, { fg = fg })
+  end
 end
 tree_selection_highlight()
 vim.api.nvim_create_autocmd('ColorScheme', { callback = tree_selection_highlight })
@@ -292,6 +630,134 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'ColorScheme' }, {
 })
 
 ---------------------------------------------------------------------------
+-- Diffview view guards: a review is one atomic unit
+-- At most one view per repo -- <Space>gd/<Space>gf focus the existing view
+-- (or replace it when the other kind is asked for) instead of spawning more
+-- tabpages. The view's tabpage is sealed off from buffer navigation: clicking
+-- the buffer line, Cmd+1..9 and the file-opening pickers refuse to run there
+-- (a switch would replace a diff window's buffer and tear the review apart);
+-- Cmd+Shift+E stays put, Cmd+B toggles the view's own file-list panel.
+-- Closing any piece of the view -- q,
+-- Cmd+W, :q/:close -- closes the whole view, never a half-torn review.
+---------------------------------------------------------------------------
+local DV_BUSY = 'Diff view is open -- press q to close it first'
+
+local function dv_lib()
+  local ok, lib = pcall(require, 'diffview.lib')
+  if ok then return lib end
+end
+
+---The view hosted by the current tabpage, if any.
+local function dv_current()
+  local lib = dv_lib()
+  return lib and lib.get_current_view()
+end
+
+---Kind of a view, from its panel buffer's filetype: 'DiffviewFiles' (working
+---diff) or 'DiffviewFileHistory' (history).
+local function dv_kind(view)
+  local tp = view.tabpage
+  if not (tp and vim.api.nvim_tabpage_is_valid(tp)) then return end
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tp)) do
+    local ft = vim.bo[vim.api.nvim_win_get_buf(w)].filetype
+    if ft == 'DiffviewFiles' or ft == 'DiffviewFileHistory' then return ft end
+  end
+end
+
+---Repo toplevel of the current file, or nil outside a repo.
+local function dv_repo_root()
+  local dir = vim.fn.expand('%:p:h')
+  if dir == '' then dir = vim.fn.getcwd() end
+  local out = vim.fn.systemlist({ 'git', '-C', dir, 'rev-parse', '--show-toplevel' })
+  if vim.v.shell_error == 0 and out[1] and out[1] ~= '' then return out[1] end
+end
+
+---Resolve symlinks so two repo paths compare equal no matter which spelling
+---git returned (the adapter uses --path-format=absolute; plain rev-parse can
+---differ on symlinked paths, e.g. /tmp vs /private/tmp on macOS).
+local function dv_real(p)
+  if not p or not (vim.uv and vim.uv.fs_realpath) then return p end
+  local ok, rp = pcall(vim.uv.fs_realpath, p)
+  return (ok and rp) or p
+end
+
+---Open a view of `kind`, or focus / replace the one for this repo.
+---@param kind string panel filetype identifying the view kind
+---@param cmd string diffview command to run when opening fresh
+local function dv_open(kind, cmd)
+  local lib = dv_lib()
+  if not lib then return vim.cmd(cmd) end
+
+  local function close(view)
+    view:close()
+    lib.dispose_view(view)
+  end
+
+  local cur = lib.get_current_view()
+  if cur then
+    if dv_kind(cur) == kind then return end -- already reviewing this kind
+    close(cur)
+  else
+    local root = dv_real(dv_repo_root())
+    for _, v in ipairs(lib.views or {}) do
+      local tp = v.tabpage
+      local repo = dv_real(v.adapter and v.adapter.ctx and v.adapter.ctx.toplevel)
+      if tp and vim.api.nvim_tabpage_is_valid(tp) and root and repo == root then
+        if dv_kind(v) == kind then
+          return vim.api.nvim_set_current_tabpage(tp) -- focus, don't spawn
+        end
+        close(v) -- asked for the other kind: replace it
+        break
+      end
+    end
+  end
+  lib.dispose_stray_views() -- drop views whose tabpage was closed by hand
+  vim.cmd(cmd)
+end
+
+---Wrap an editing action so it refuses to run inside a view's tabpage.
+local function outside_view(fn)
+  return function(...)
+    if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
+    return fn(...)
+  end
+end
+
+---Close and dispose `view` on the next event-loop tick, so the command that
+---triggered this (:q, :bd, ...) finishes first. All-or-nothing: the whole
+---tabpage goes, never a half-torn review.
+local function dv_close_soon(view)
+  local lib = dv_lib()
+  local tp = view.tabpage
+  vim.schedule(function()
+    if not vim.api.nvim_tabpage_is_valid(tp) then
+      pcall(lib.dispose_view, view) -- tabpage went away by itself: drop the zombie
+      return
+    end
+    if lib.tabpage_to_view(tp) == view then
+      pcall(function() view:close() end)
+      pcall(lib.dispose_view, view)
+    end
+  end)
+end
+
+-- :q / :close / :wq ... on any window of a view closes the whole view instead
+-- of leaving the remaining panes dangling.
+vim.api.nvim_create_autocmd('QuitPre', {
+  callback = function()
+    local view = dv_current()
+    if view then dv_close_soon(view) end
+  end,
+})
+
+-- Deliberately no :bd/:bwipeout guard: Neovim's buffer-deletion machinery
+-- closes the affected windows (and possibly their tabpage) BEFORE BufDelete
+-- fires -- by the time the event runs, the view is already torn and no longer
+-- matches, so there is nothing left to close cleanly. Deleting the file a view
+-- reviews is left to Neovim's default; the view itself still closes wholesale
+-- with q / Cmd+W / :q like any other piece of it.
+
+---------------------------------------------------------------------------
 -- 7. Buffer line: numbered buffers at the top, matching Cmd+1..9
 ---------------------------------------------------------------------------
 local function listed_bufs()
@@ -310,7 +776,10 @@ function _G.BufTabline()
   return s .. '%#TabLineFill#'
 end
 
-function _G.BufTablineClick(bufnr) vim.cmd.buffer(bufnr) end
+function _G.BufTablineClick(bufnr)
+  if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
+  vim.cmd.buffer(bufnr)
+end
 
 vim.o.showtabline = 2
 vim.o.tabline = '%!v:lua.BufTabline()'
@@ -324,6 +793,7 @@ local function main_win()
 end
 
 local function goto_buf(i)
+  if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
   local b = listed_bufs()[i]
   if not b then return end
   if vim.fn.mode() == 'i' then vim.cmd.stopinsert() end
@@ -333,6 +803,8 @@ local function goto_buf(i)
 end
 
 local function close_buf()
+  -- inside a view, closing means closing the whole view: it's one atomic unit
+  if dv_current() then return vim.cmd.DiffviewClose() end
   local b = vim.api.nvim_get_current_buf()
   if vim.bo[b].modified then return vim.notify('Unsaved changes, :w first (or :bd!)', vim.log.levels.WARN) end
   if #listed_bufs() > 1 then vim.cmd.bprevious() else vim.cmd.enew() end
@@ -344,7 +816,19 @@ end
 ---------------------------------------------------------------------------
 -- Cmd+B: always move focus to the sidebar, opening it if needed; it only closes
 -- when the focus is already on it (so you never lose the tree by accident).
+-- Inside a diff view the same rule toggles the view's own file-list panel.
 local function sidebar_toggle()
+  local view = dv_current()
+  if view then
+    local panel = view.panel
+    if panel and type(panel.is_focused) == 'function' then
+      if panel:is_focused() then
+        return panel:close() -- focused: hide the panel
+      end
+      return panel:focus() -- hidden: show it; visible elsewhere: just focus it
+    end
+    return vim.notify('Diff view file panel is not available', vim.log.levels.INFO)
+  end
   local api = require('nvim-tree.api')
   if api.tree.is_visible() and api.tree.is_tree_buf(vim.api.nvim_get_current_buf()) then
     api.tree.close()
@@ -423,23 +907,26 @@ for i = 1, 9 do dmap({ 'n', 'i' }, tostring(i), function() goto_buf(i) end, 'Go 
 dmap({ 'n', 'i', 'v' }, 's', '<Cmd>write<CR>', 'Save')
 dmap('n', 'w', close_buf, 'Close buffer')
 dmap('n', 'b', sidebar_toggle, 'Toggle sidebar')
-dmap('n', 'S-e', function() require('nvim-tree.api').tree.open({ find_file = true }) end, 'Focus file tree')
-dmap('n', 'S-g', git_overview, 'Git overview (pick repo)')
-dmap('n', 'p', fzf.files, 'Find file')
-dmap('n', 'r', recent.pick, 'Recent projects')
-dmap('n', 'S-p', fzf.commands, 'Command palette')
-dmap('n', 'S-f', fzf.live_grep, 'Search in files')
-dmap('n', 'S-o', fzf.lsp_document_symbols, 'Go to symbol in file')
-dmap('n', 't', fzf.lsp_live_workspace_symbols, 'Go to symbol in workspace')
-dmap('n', 'S-m', fzf.diagnostics_workspace, 'Problems')
-dmap('n', 'e', fzf.buffers, 'Open buffers')
+-- outside_view(...) refuses inside a diff view (see "Diffview view guards"):
+-- every picker that can land you in another file would tear the review apart.
+dmap('n', 'S-e', outside_view(function() require('nvim-tree.api').tree.open({ find_file = true }) end), 'Focus file tree')
+dmap('n', 'S-g', outside_view(git_overview), 'Git overview (pick repo)')
+dmap('n', 'p', outside_view(fzf.files), 'Find file')
+dmap('n', 'r', outside_view(recent.pick), 'Recent projects')
+dmap('n', 'S-p', outside_view(fzf.commands), 'Command palette')
+dmap('n', 'S-f', outside_view(fzf.live_grep), 'Search in files')
+dmap('n', 'S-o', outside_view(fzf.lsp_document_symbols), 'Go to symbol in file')
+dmap('n', 't', outside_view(fzf.lsp_live_workspace_symbols), 'Go to symbol in workspace')
+dmap('n', 'S-m', outside_view(fzf.diagnostics_workspace), 'Problems')
+dmap('n', 'e', outside_view(fzf.buffers), 'Open buffers')
 dmap('n', '.', vim.lsp.buf.code_action, 'Code action')
 dmap('n', 'S-v', '<Cmd>RenderMarkdown toggle<CR>', 'Toggle markdown preview')
 map('n', '<D-/>', 'gcc', { remap = true, desc = 'Toggle comment' })
 map('v', '<D-/>', 'gc', { remap = true, desc = 'Toggle comment' })
 map('n', '<F2>', vim.lsp.buf.rename, { desc = 'Rename symbol' })
-map('n', '<F12>', vim.lsp.buf.definition, { desc = 'Go to definition' })
+map('n', '<F12>', outside_view(vim.lsp.buf.definition), { desc = 'Go to definition' })
 map('n', '<Esc>', '<Cmd>nohlsearch<CR>')
+map('n', 'ln', toggle_line_numbers, { desc = 'Toggle line numbers' })
 
 -- Git hunks (rarely needed, so on the leader key)
 map('n', ']h', '<Cmd>Gitsigns nav_hunk next<CR>', { desc = 'Next git hunk' })
@@ -448,3 +935,10 @@ map('n', '<leader>hp', '<Cmd>Gitsigns preview_hunk<CR>', { desc = 'Preview hunk'
 map('n', '<leader>hs', '<Cmd>Gitsigns stage_hunk<CR>', { desc = 'Stage hunk' })
 map('n', '<leader>hr', '<Cmd>Gitsigns reset_hunk<CR>', { desc = 'Reset hunk' })
 map('n', '<leader>hd', '<Cmd>Gitsigns diffthis HEAD<CR>', { desc = 'Diff file against HEAD' })
+-- Diffview: review everything that changed side by side, or the commit history
+-- of the file under the cursor. One view per repo: gd/gf focus the existing one
+-- and replace it when the other kind is asked for, instead of spawning more.
+map('n', '<leader>gd', function() dv_open('DiffviewFiles', 'DiffviewOpen') end,
+  { desc = 'Diff all changes (side by side)' })
+map('n', '<leader>gf', function() dv_open('DiffviewFileHistory', 'DiffviewFileHistory %') end,
+  { desc = 'History of current file' })
