@@ -69,7 +69,7 @@ unchanged regions are never folded. Where a line exists on only one side, Neovim
 `---------` filler is drawn as a muted diagonal hatch (╲) instead — one row per missing
 line, so both panes stay row-aligned and scroll together; edits in the working pane
 rescan the gaps, while merge-conflict and new-file views keep the native filler, and
-`diffopt` is restored when the view closes. Changed characters carry a per-side background tint — removed characters red, added characters green, VS Code style — instead of Neovim's default blue; the tint is pinned to the Frappe palette and re-applied when the colorscheme changes. Review is read-only:
+`diffopt` is restored when the view closes. Changed characters carry a per-side background tint — removed characters red, added characters green, VS Code style — instead of Neovim's default blue; the tint is pinned to the Frappe palette and re-applied when the colorscheme changes. Scrolling keeps the pair locked together in both directions: Neovim's own scroll-bind only follows the focused window, so a wheel scroll on either pane — vertical or horizontal — drags the other with it (vertical drift maps through the diff so hunks stay aligned), and the two never drift apart mid-review. Review is read-only:
 HEAD and INDEX panes are forced non-writable (upstream lets `:w` on the index pane re-stage
 the file), while the worktree side of an unstaged file stays editable because it is the live
 file. The view's tabpage is sealed against buffer switching: buffer-line clicks, `Cmd+1..9`,
