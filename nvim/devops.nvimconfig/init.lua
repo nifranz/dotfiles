@@ -1788,10 +1788,9 @@ end
 local function bar_hl_apply()
   local p = require('catppuccin.palettes').get_palette('frappe')
   for suffix, accent in pairs({ [''] = p.blue, Diff = p.yellow }) do
-    local function set(name, spec)
-      spec.underline, spec.sp = true, accent -- the thin rule under the whole bar
-      vim.api.nvim_set_hl(0, name .. suffix, spec)
-    end
+    local function set(name, spec) vim.api.nvim_set_hl(0, name .. suffix, spec) end
+    -- the rule under the bar, drawn in the spacer row below it (see below)
+    set('DevopsRule', { fg = accent })
     set('DevopsTabFill', { bg = p.crust, fg = p.overlay1 })
     set('DevopsTab', { bg = p.mantle, fg = p.overlay1 })
     set('DevopsTabMod', { bg = p.mantle, fg = p.peach })
@@ -1802,7 +1801,7 @@ local function bar_hl_apply()
     set('DevopsTabMore', { bg = p.crust, fg = accent })
   end
   -- the Diff / History block seen from the editor: its label in the diff accent
-  vim.api.nvim_set_hl(0, 'DevopsTabDiffLabel', { bg = p.mantle, fg = p.yellow, underline = true, sp = p.blue })
+  vim.api.nvim_set_hl(0, 'DevopsTabDiffLabel', { bg = p.mantle, fg = p.yellow })
 end
 bar_hl_apply()
 vim.api.nvim_create_autocmd('ColorScheme', { callback = bar_hl_apply })
@@ -1914,11 +1913,22 @@ end
 vim.o.showtabline = 2
 vim.o.tabline = '%!v:lua.BufTabline()'
 
--- Breathing room under the bar: every window starts with an empty, see-
--- through winbar row, so the bar's rule doesn't touch the first line below
--- (a terminal can only add space in whole rows). Floating windows don't get
--- it; diffview's own winbar labels are off for the same reason (setup above).
-vim.o.winbar = ' '
+-- The rule under the bar, and room to breathe: every window starts with a
+-- winbar row whose top edge carries a thin line (▔, the upper eighth of a
+-- cell) in the accent -- blue in the editor, yellow in the Diff tab -- so the
+-- line sits just below the bar's background and the rest of the row is
+-- space before the first line of text (a terminal can only add space in
+-- whole rows). Floating windows don't get it; diffview's own winbar labels
+-- are off for the same reason (setup above). Where windows sit side by side
+-- the divider │ crosses this row.
+function _G.DevopsSpacer()
+  local w = vim.g.statusline_winid or vim.api.nvim_get_current_win()
+  if not vim.api.nvim_win_is_valid(w) then return '' end
+  local diff = dv_is_diff_tab(vim.api.nvim_win_get_tabpage(w))
+  return '%#DevopsRule' .. (diff and 'Diff' or '') .. '#'
+    .. ('\u{2594}'):rep(vim.api.nvim_win_get_width(w)) -- ▔ upper one-eighth block
+end
+vim.o.winbar = '%!v:lua.DevopsSpacer()'
 local function spacer_hl_apply()
   vim.api.nvim_set_hl(0, 'WinBar', {})
   vim.api.nvim_set_hl(0, 'WinBarNC', {})
