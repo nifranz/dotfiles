@@ -64,9 +64,12 @@ Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d`
 **Git changes panel** (lists every repo under the folder you started `nvim` in, up to 4 levels deep):
 `Enter` open with side-by-side diff vs HEAD, `o` open only, `s` stage, `u` unstage, `r` refresh, `q` close.
 
-**Diff view** (Diffview, `<Space>gd`/`<Space>gf`): the review opens in its own tab, next to your
-editor; the top bar shows both on the right as `Editor` and `Changes` (or `History`), the one
-you're in highlighted, click to switch. At most one view per repo — from the editor the key
+**Diff view** (Diffview, `<Space>gd`/`<Space>gf`): the review has its own tab next to your
+editor; the top bar shows both on the right as `Editor` and `Diff` (`History` while it shows a
+file's history), the one you're in highlighted, click to switch. The `Diff` tab is there from
+startup but stays empty until you first enter it: only then does Diffview load and open the
+review in its place, so it costs nothing at startup. Closing the review (`q`) leaves the empty
+`Diff` tab again. At most one view per repo — from the editor the key
 opens or focuses it, inside it the same key takes you back to the editor, and asking for the
 other kind (history vs working diff) replaces it instead of spawning more tabs. The panel lists Staged changes above Changes,
 and navigation follows that order — `j`/`k`, the arrow keys and `<Tab>` all move staged-first,
