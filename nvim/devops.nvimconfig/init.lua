@@ -305,7 +305,16 @@ local function dv_panel_keys()
   return keys
 end
 
-require('diffview').setup({
+-- Diffview loads on first use, not at startup (about 5 ms saved): dv_load()
+-- runs its setup and the patches below once, from <Space>gd/gf, the Diff tab
+-- and the :Diffview* commands (defined here so a typed command loads it too).
+local dv_loaded = false
+local dv_patch_job, dv_patch_ui -- filled in below, applied by dv_load()
+
+local function dv_load()
+  if dv_loaded then return end
+  dv_loaded = true
+  require('diffview').setup({
   enhanced_diff_hl = true,
   -- pixel-match the nvim-tree sidebar (width 34) so the two left panels read as
   -- one column; deep-merged, so diffview's other file_panel defaults stay
@@ -329,7 +338,32 @@ require('diffview').setup({
     file_panel         = dv_panel_keys(),
     file_history_panel = dv_panel_keys(),
   },
-})
+  })
+  dv_patch_job()
+  dv_patch_ui()
+end
+
+-- diffview's own plugin file would define these commands at startup; ours
+-- load diffview first. Same behaviour otherwise (see plugin/diffview.lua).
+vim.g.diffview_nvim_loaded = 1
+do
+  local function dv() dv_load(); return require('diffview') end
+  local function args(ctx) return require('diffview.arg_parser').scan(ctx.args).args end
+  local function complete(...) return dv().completion(...) end
+  local cmd = vim.api.nvim_create_user_command
+  cmd('DiffviewOpen', function(ctx) dv().open(args(ctx)) end, { nargs = '*', complete = complete })
+  cmd('DiffviewFileHistory', function(ctx)
+    dv().file_history(ctx.range > 0 and { ctx.line1, ctx.line2 } or nil, args(ctx))
+  end, { nargs = '*', complete = complete, range = true })
+  cmd('DiffviewClose', function() dv().close() end, { nargs = 0, bang = true })
+  cmd('DiffviewFocusFiles', function() dv().emit('focus_files') end, { nargs = 0, bang = true })
+  cmd('DiffviewToggleFiles', function() dv().emit('toggle_files') end, { nargs = 0, bang = true })
+  cmd('DiffviewRefresh', function() dv().emit('refresh_files') end, { nargs = 0, bang = true })
+  cmd('DiffviewLog', function()
+    dv_load()
+    vim.cmd(('sp %s | norm! G'):format(vim.fn.fnameescape(DiffviewGlobal.logger.outfile)))
+  end, { nargs = 0, bang = true })
+end
 
 -- Workaround for an upstream diffview bug (job.lua Job:line_reader @ 4516612):
 -- vim.split() leaves a trailing "" when a chunk ends with "\n" and line_reader
@@ -341,7 +375,7 @@ require('diffview').setup({
 -- log) -- usually the newest one, or the only one in a young repo. Replaces
 -- the method with the fix process_chunks already has; the guard makes it a
 -- no-op if upstream changes the signature. Remove once the fix ships.
-do
+dv_patch_job = function()
   local Job = require('diffview.job').Job
 
   if type(Job) == 'table' and type(Job.line_reader) == 'function' then
@@ -460,6 +494,8 @@ do
   char_hl_apply()
   vim.api.nvim_create_autocmd('ColorScheme', { callback = char_hl_apply })
 
+  -- everything below touches diffview's modules: applied by dv_load()
+  dv_patch_ui = function()
   local ok_win, win_mod = pcall(require, 'diffview.scene.window')
   if ok_win and win_mod.Window and win_mod.Window.apply_file_winopts then
     local orig_afw = win_mod.Window.apply_file_winopts
@@ -607,6 +643,7 @@ do
       return orig_ccc(components)
     end
   end
+  end -- dv_patch_ui
 end
 
 -- VS Code style git badges: nvim-tree's own git glyph icons (★ ✗ …) are gone,
@@ -796,7 +833,10 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'ColorScheme' }, {
 -- q, Cmd+W, :close -- closes the whole view, never a half-torn review (a
 -- typed :q quits Neovim altogether, see "Typed :q quits Neovim").
 ---------------------------------------------------------------------------
+---diffview's view registry -- nil until diffview was loaded (dv_load), so
+---the bars and the scroll features don't pull it in at startup.
 local function dv_lib()
+  if not dv_loaded then return nil end
   local ok, lib = pcall(require, 'diffview.lib')
   if ok then return lib end
 end
@@ -835,12 +875,32 @@ local function dv_real(p)
   return (ok and rp) or p
 end
 
----The editor's tab page: the first one that doesn't host a diff view. If the
----user closed it, a fresh one is made (as the first tab).
-local function dv_editor_tab()
-  local lib = dv_lib()
+---The Diff tab before a review is open: an empty placeholder tab page made at
+---startup (and again after a review closes), so the bar always shows Editor
+---and Diff. Entering it loads diffview and opens the review in its place.
+local function dv_is_home(tp)
+  tp = tp or vim.api.nvim_get_current_tabpage()
+  return vim.api.nvim_tabpage_is_valid(tp) and vim.t[tp].devops_diff_home == true
+end
+
+local function dv_home_tab()
   for _, tp in ipairs(vim.api.nvim_list_tabpages()) do
-    if not (lib and lib.tabpage_to_view(tp)) then return tp end
+    if dv_is_home(tp) then return tp end
+  end
+end
+
+---A tab page that holds a review or the Diff placeholder.
+local function dv_is_diff_tab(tp)
+  tp = tp or vim.api.nvim_get_current_tabpage()
+  local lib = dv_lib()
+  return dv_is_home(tp) or (lib and lib.tabpage_to_view(tp)) ~= nil
+end
+
+---The editor's tab page: the first one that isn't a Diff tab. If the user
+---closed it, a fresh one is made (as the first tab).
+local function dv_editor_tab()
+  for _, tp in ipairs(vim.api.nvim_list_tabpages()) do
+    if not dv_is_diff_tab(tp) then return tp end
   end
   local cur = vim.api.nvim_get_current_tabpage()
   vim.cmd('tabnew | tabmove 0')
@@ -849,12 +909,57 @@ local function dv_editor_tab()
   return tp
 end
 
----Inside a diff view: switch to the editor tab. Returns true if it switched.
+---In the empty Diff placeholder: switch to the editor tab (the tree and the
+---editor keys have nothing to act on there).
+local function dv_to_editor_if_home()
+  if dv_is_home() then vim.api.nvim_set_current_tabpage(dv_editor_tab()) end
+end
+
+---In the Diff tab (review or placeholder): switch to the editor tab.
+---Returns true if it switched.
 local function dv_to_editor()
-  local lib = dv_lib()
-  if not (lib and lib.get_current_view()) then return false end
+  if not dv_is_diff_tab() then return false end
   vim.api.nvim_set_current_tabpage(dv_editor_tab())
   return true
+end
+
+local DV_HOME_TEXT = {
+  '',
+  '  Diff',
+  '',
+  '  The review of this repository opens here.',
+  '  Not a git repository? Open a file inside one and press Space g d.',
+}
+
+---Make the Diff placeholder tab (last position) unless a review or one
+---already exists. Focus stays where it was.
+local function dv_make_home()
+  if dv_home_tab() then return end
+  local lib = dv_lib()
+  for _, v in ipairs((lib and lib.views) or {}) do
+    if v.tabpage and vim.api.nvim_tabpage_is_valid(v.tabpage) then return end
+  end
+  local cur = vim.api.nvim_get_current_tabpage()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = 'wipe'
+  vim.bo[buf].filetype = 'devopsdiffhome'
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, DV_HOME_TEXT)
+  vim.bo[buf].modifiable = false
+  vim.cmd('noautocmd $tab sbuffer ' .. buf)
+  local tp = vim.api.nvim_get_current_tabpage()
+  vim.t[tp].devops_diff_home = true
+  local w = vim.api.nvim_get_current_win()
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no',
+    cursorline = false, list = false, foldcolumn = '0' }) do
+    vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = w })
+  end
+  vim.cmd('noautocmd tabnext ' .. vim.api.nvim_tabpage_get_number(cur))
+end
+
+---Close the placeholder (a review takes its place).
+local function dv_close_home()
+  local tp = dv_home_tab()
+  if tp then pcall(vim.cmd, vim.api.nvim_tabpage_get_number(tp) .. 'tabclose') end
 end
 
 ---Bring a working-diff view to the file `src` was taken from: select its
@@ -916,8 +1021,12 @@ end
 ---@param kind string panel filetype identifying the view kind
 ---@param cmd string diffview command to run when opening fresh
 local function dv_open(kind, cmd)
+  dv_load()
   local lib = dv_lib()
   if not lib then return vim.cmd(cmd) end
+  -- from the Diff placeholder: work from the editor's file (its path, line,
+  -- repo, and % for the history); the review then replaces the placeholder
+  if dv_is_home() then vim.api.nvim_set_current_tabpage(dv_editor_tab()) end
 
   -- working diff opened from a file: land on that file's changes
   local src
@@ -952,8 +1061,42 @@ local function dv_open(kind, cmd)
   end
   lib.dispose_stray_views() -- drop views whose tabpage was closed by hand
   vim.cmd(cmd)
-  dv_reveal(lib.get_current_view(), src)
+  local view = lib.get_current_view()
+  if view then
+    -- the review takes the placeholder's place: diffview opened it right
+    -- after the editor tab, so closing the placeholder leaves Editor | Diff
+    dv_close_home()
+    dv_reveal(view, src)
+  end
 end
+
+-- the Diff placeholder: made at startup and again when a review closes;
+-- entering it opens the review (that's when diffview loads)
+vim.api.nvim_create_autocmd('VimEnter', {
+  callback = function()
+    if #vim.api.nvim_list_uis() == 0 then return end -- headless / scripted runs
+    pcall(dv_make_home)
+  end,
+})
+vim.api.nvim_create_autocmd('User', {
+  pattern = 'DiffviewViewClosed',
+  callback = function() vim.schedule(function() pcall(dv_make_home) end) end,
+})
+-- however a review opens (keys, the Diff tab, a typed :DiffviewOpen), it
+-- takes the placeholder's place
+vim.api.nvim_create_autocmd('User', {
+  pattern = 'DiffviewViewOpened',
+  callback = function() vim.schedule(function() pcall(dv_close_home) end) end,
+})
+vim.api.nvim_create_autocmd('TabEnter', {
+  callback = function()
+    if dv_is_home() then
+      vim.schedule(function()
+        if dv_is_home() then dv_open('DiffviewFiles', 'DiffviewOpen') end
+      end)
+    end
+  end,
+})
 
 ---Wrap an action that opens files so it runs in the editor tab: inside a
 ---diff view it first switches there.
@@ -1456,8 +1599,7 @@ local TAB_MIN = 8 -- cells; short names still get a clickable block
 function _G.BufTabline()
   local cur = vim.api.nvim_get_current_buf()
   if not vim.bo[cur].buflisted then cur = last_buf end
-  local in_review = dv_current() ~= nil
-  if in_review then cur = nil end -- the review tab is marked on the right instead
+  if dv_is_diff_tab() then cur = nil end -- the Diff tab is marked on the right instead
   local tabs, sel = {}, 1
   for i, b in ipairs(listed_bufs()) do
     local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
@@ -1478,7 +1620,8 @@ function _G.BufTabline()
   end
 
   -- tab pages on the right, named by what they hold, only while there is more
-  -- than one: "Editor" and the review's "Changes" / "History"
+  -- than one: "Editor" and "Diff" (the review, or its placeholder before the
+  -- first open), "History" while the review shows a file's history
   local pages, pages_w = '', 0
   local tps = vim.api.nvim_list_tabpages()
   if #tps > 1 then
@@ -1487,7 +1630,9 @@ function _G.BufTabline()
       local view = lib and lib.tabpage_to_view(tp)
       local label
       if view then
-        label = dv_kind(view) == 'DiffviewFileHistory' and 'History' or 'Changes'
+        label = dv_kind(view) == 'DiffviewFileHistory' and 'History' or 'Diff'
+      elseif dv_is_home(tp) then
+        label = 'Diff'
       else
         editors = editors + 1
         label = editors == 1 and 'Editor' or ('Editor ' .. editors)
@@ -1554,6 +1699,7 @@ function _G.BufTablineClick(bufnr) show_buf(bufnr) end
 local function close_buf()
   -- inside a view, closing means closing the whole view: it's one atomic unit
   if dv_current() then return vim.cmd.DiffviewClose() end
+  if dv_is_home() then return dv_to_editor() end -- nothing to close in the empty Diff tab
   local b = vim.api.nvim_get_current_buf()
   if vim.bo[b].modified then return vim.notify('Unsaved changes, :w first (or :bd!)', vim.log.levels.WARN) end
   if #listed_bufs() > 1 then vim.cmd.bprevious() else vim.cmd.enew() end
@@ -1587,6 +1733,7 @@ do
   local SPECIAL = {
     NvimTree = 'File tree', DiffviewFiles = 'Changes', DiffviewFileHistory = 'History',
     help = 'Help', ['fzf'] = 'Picker', checkhealth = 'Health', mason = 'Mason',
+    devopsdiffhome = 'Diff',
   }
 
   local function hl_apply()
@@ -1760,6 +1907,7 @@ end
 -- when the focus is already on it (so you never lose the tree by accident).
 -- Inside a diff view the same rule toggles the view's own file-list panel.
 local function sidebar_toggle()
+  dv_to_editor_if_home()
   local view = dv_current()
   if view then
     local panel = view.panel
