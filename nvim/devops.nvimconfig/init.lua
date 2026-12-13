@@ -784,19 +784,18 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'ColorScheme' }, {
 })
 
 ---------------------------------------------------------------------------
--- Diffview view guards: a review is one atomic unit
--- At most one view per repo -- <Space>gd/<Space>gf focus the existing view
--- (or replace it when the other kind is asked for) instead of spawning more
--- tabpages. The view's tabpage is sealed off from buffer navigation: clicking
--- the buffer line, Cmd+1..9 and the file-opening pickers refuse to run there
--- (a switch would replace a diff window's buffer and tear the review apart);
--- Cmd+Shift+E stays put, Cmd+B toggles the view's own file-list panel.
--- Closing any piece of the view -- q,
--- Cmd+W, :close -- closes the whole view, never a half-torn review (a typed
--- :q quits Neovim altogether, see "Typed :q quits Neovim").
+-- Diffview: two tabs. The editor lives in its own tab page, a review in
+-- another (diffview opens it); the top bar shows them as "Editor" and
+-- "Changes"/"History" blocks. At most one view per repo -- <Space>gd/gf open
+-- or focus it (replacing a view of the other kind) and, pressed inside it,
+-- go back to the editor. Nothing that opens a file runs inside the review --
+-- it would put that file into a diff pane and tear the review apart -- so
+-- Cmd+1..9, buffer-line clicks, + and the pickers first switch to the editor
+-- tab and do their work there; the review stays open in its tab. Cmd+B
+-- toggles the view's own file-list panel. Closing any piece of the view --
+-- q, Cmd+W, :close -- closes the whole view, never a half-torn review (a
+-- typed :q quits Neovim altogether, see "Typed :q quits Neovim").
 ---------------------------------------------------------------------------
-local DV_BUSY = 'Diff view is open -- press q to close it first'
-
 local function dv_lib()
   local ok, lib = pcall(require, 'diffview.lib')
   if ok then return lib end
@@ -834,6 +833,28 @@ local function dv_real(p)
   if not p or not (vim.uv and vim.uv.fs_realpath) then return p end
   local ok, rp = pcall(vim.uv.fs_realpath, p)
   return (ok and rp) or p
+end
+
+---The editor's tab page: the first one that doesn't host a diff view. If the
+---user closed it, a fresh one is made (as the first tab).
+local function dv_editor_tab()
+  local lib = dv_lib()
+  for _, tp in ipairs(vim.api.nvim_list_tabpages()) do
+    if not (lib and lib.tabpage_to_view(tp)) then return tp end
+  end
+  local cur = vim.api.nvim_get_current_tabpage()
+  vim.cmd('tabnew | tabmove 0')
+  local tp = vim.api.nvim_get_current_tabpage()
+  vim.api.nvim_set_current_tabpage(cur)
+  return tp
+end
+
+---Inside a diff view: switch to the editor tab. Returns true if it switched.
+local function dv_to_editor()
+  local lib = dv_lib()
+  if not (lib and lib.get_current_view()) then return false end
+  vim.api.nvim_set_current_tabpage(dv_editor_tab())
+  return true
 end
 
 ---Bring a working-diff view to the file `src` was taken from: select its
@@ -912,7 +933,7 @@ local function dv_open(kind, cmd)
 
   local cur = lib.get_current_view()
   if cur then
-    if dv_kind(cur) == kind then return end -- already reviewing this kind
+    if dv_kind(cur) == kind then return dv_to_editor() end -- pressed again: back to the editor
     close(cur)
   else
     local root = dv_real(dv_repo_root())
@@ -934,10 +955,11 @@ local function dv_open(kind, cmd)
   dv_reveal(lib.get_current_view(), src)
 end
 
----Wrap an editing action so it refuses to run inside a view's tabpage.
-local function outside_view(fn)
+---Wrap an action that opens files so it runs in the editor tab: inside a
+---diff view it first switches there.
+local function in_editor(fn)
   return function(...)
-    if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
+    dv_to_editor()
     return fn(...)
   end
 end
@@ -1434,6 +1456,8 @@ local TAB_MIN = 8 -- cells; short names still get a clickable block
 function _G.BufTabline()
   local cur = vim.api.nvim_get_current_buf()
   if not vim.bo[cur].buflisted then cur = last_buf end
+  local in_review = dv_current() ~= nil
+  if in_review then cur = nil end -- the review tab is marked on the right instead
   local tabs, sel = {}, 1
   for i, b in ipairs(listed_bufs()) do
     local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
@@ -1453,15 +1477,24 @@ function _G.BufTabline()
     if b == cur then sel = #tabs end
   end
 
-  -- tab pages on the right, only while there is more than one
+  -- tab pages on the right, named by what they hold, only while there is more
+  -- than one: "Editor" and the review's "Changes" / "History"
   local pages, pages_w = '', 0
-  local n_pages = #vim.api.nvim_list_tabpages()
-  if n_pages > 1 then
-    local curtab = vim.fn.tabpagenr()
-    for t = 1, n_pages do
-      pages = pages .. '%#DevopsTabFill# %#' .. (t == curtab and 'DevopsTabSel' or 'DevopsTab')
-        .. '#%' .. t .. 'T  ' .. t .. '  %T'
-      pages_w = pages_w + 6
+  local tps = vim.api.nvim_list_tabpages()
+  if #tps > 1 then
+    local lib, curtp, editors = dv_lib(), vim.api.nvim_get_current_tabpage(), 0
+    for t, tp in ipairs(tps) do
+      local view = lib and lib.tabpage_to_view(tp)
+      local label
+      if view then
+        label = dv_kind(view) == 'DiffviewFileHistory' and 'History' or 'Changes'
+      else
+        editors = editors + 1
+        label = editors == 1 and 'Editor' or ('Editor ' .. editors)
+      end
+      pages = pages .. '%#DevopsTabFill# %#' .. (tp == curtp and 'DevopsTabSel' or 'DevopsTab')
+        .. '#%' .. t .. 'T  ' .. label .. '  %T'
+      pages_w = pages_w + vim.api.nvim_strwidth(label) + 5
     end
   end
 
@@ -1491,11 +1524,6 @@ function _G.BufTabline()
     .. '%#DevopsTabFill# %0@v:lua.BufTablineNew@+%X %#DevopsTabFill#%=' .. pages
 end
 
-function _G.BufTablineClick(bufnr)
-  if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
-  vim.cmd.buffer(bufnr)
-end
-
 vim.o.showtabline = 2
 vim.o.tabline = '%!v:lua.BufTabline()'
 
@@ -1507,15 +1535,21 @@ local function main_win()
   end
 end
 
-local function goto_buf(i)
-  if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
-  local b = listed_bufs()[i]
-  if not b then return end
+---Show buffer `b` in the editor window -- from inside a review, in the
+---editor tab (the review stays open in its own).
+local function show_buf(b)
+  if not (b and vim.api.nvim_buf_is_valid(b)) then return end
   if vim.fn.mode() == 'i' then vim.cmd.stopinsert() end
+  dv_to_editor()
   local w = main_win()
   if w then vim.api.nvim_set_current_win(w) end
   vim.cmd.buffer(b)
 end
+
+local function goto_buf(i) show_buf(listed_bufs()[i]) end
+
+-- a click on a buffer-line tab
+function _G.BufTablineClick(bufnr) show_buf(bufnr) end
 
 local function close_buf()
   -- inside a view, closing means closing the whole view: it's one atomic unit
@@ -1528,7 +1562,7 @@ end
 
 -- the + in the buffer line: a new empty buffer in the editor window
 function _G.BufTablineNew()
-  if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
+  dv_to_editor()
   local w = main_win()
   if w then vim.api.nvim_set_current_win(w) end
   vim.cmd.enew()
@@ -1833,24 +1867,40 @@ dmap('n', 'b', sidebar_toggle, 'Toggle sidebar')
 -- <Space>b too, like diffview's own <leader>b for its file panel (inside a view
 -- diffview's buffer-local mapping answers instead)
 map('n', '<leader>b', sidebar_toggle, { desc = 'Toggle sidebar' })
--- outside_view(...) refuses inside a diff view (see "Diffview view guards"):
--- every picker that can land you in another file would tear the review apart.
-dmap('n', 'S-e', outside_view(function() require('nvim-tree.api').tree.open({ find_file = true }) end), 'Focus file tree')
-dmap('n', 'S-g', outside_view(git_overview), 'Git overview (pick repo)')
-dmap('n', 'p', outside_view(fzf.files), 'Find file')
-dmap('n', 'r', outside_view(recent.pick), 'Recent projects')
-dmap('n', 'S-p', outside_view(fzf.commands), 'Command palette')
-dmap('n', 'S-f', outside_view(fzf.live_grep), 'Search in files')
-dmap('n', 'S-o', outside_view(fzf.lsp_document_symbols), 'Go to symbol in file')
-dmap('n', 't', outside_view(fzf.lsp_live_workspace_symbols), 'Go to symbol in workspace')
-dmap('n', 'S-m', outside_view(fzf.diagnostics_workspace), 'Problems')
-dmap('n', 'e', outside_view(fzf.buffers), 'Open buffers')
+-- in_editor(...): inside a diff view these first switch to the editor tab
+-- (see "Diffview: two tabs") -- a file opened in a diff pane would tear the
+-- review apart.
+dmap('n', 'S-e', in_editor(function() require('nvim-tree.api').tree.open({ find_file = true }) end), 'Focus file tree')
+dmap('n', 'S-g', in_editor(git_overview), 'Git overview (pick repo)')
+dmap('n', 'p', in_editor(fzf.files), 'Find file')
+dmap('n', 'r', in_editor(recent.pick), 'Recent projects')
+dmap('n', 'S-p', fzf.commands, 'Command palette')
+dmap('n', 'S-f', in_editor(fzf.live_grep), 'Search in files')
+dmap('n', 'S-o', fzf.lsp_document_symbols, 'Go to symbol in file') -- stays in this file, also in a diff pane
+dmap('n', 't', in_editor(fzf.lsp_live_workspace_symbols), 'Go to symbol in workspace')
+dmap('n', 'S-m', in_editor(fzf.diagnostics_workspace), 'Problems')
+dmap('n', 'e', in_editor(fzf.buffers), 'Open buffers')
 dmap('n', '.', vim.lsp.buf.code_action, 'Code action')
 dmap('n', 'S-v', '<Cmd>RenderMarkdown toggle<CR>', 'Toggle markdown preview')
 map('n', '<D-/>', 'gcc', { remap = true, desc = 'Toggle comment' })
 map('v', '<D-/>', 'gc', { remap = true, desc = 'Toggle comment' })
 map('n', '<F2>', vim.lsp.buf.rename, { desc = 'Rename symbol' })
-map('n', '<F12>', outside_view(vim.lsp.buf.definition), { desc = 'Go to definition' })
+-- F12 inside a review: from the working-tree pane (your real file) the jump
+-- happens in the editor tab, from the same spot; the index pane is a
+-- read-only git copy without a language server.
+map('n', '<F12>', function()
+  if dv_current() then
+    local b = vim.api.nvim_get_current_buf()
+    if not (vim.bo[b].buflisted and vim.bo[b].buftype == '') then
+      return vim.notify('Go to definition works from the working-tree side of the diff',
+        vim.log.levels.INFO)
+    end
+    local pos = vim.api.nvim_win_get_cursor(0)
+    show_buf(b)
+    pcall(vim.api.nvim_win_set_cursor, 0, pos)
+  end
+  vim.lsp.buf.definition()
+end, { desc = 'Go to definition' })
 map('n', '<Esc>', '<Cmd>nohlsearch<CR>')
 map('n', '<leader>ln', toggle_line_numbers, { desc = 'Toggle line numbers' })
 

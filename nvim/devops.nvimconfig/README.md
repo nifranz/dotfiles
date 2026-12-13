@@ -64,9 +64,11 @@ Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d`
 **Git changes panel** (lists every repo under the folder you started `nvim` in, up to 4 levels deep):
 `Enter` open with side-by-side diff vs HEAD, `o` open only, `s` stage, `u` unstage, `r` refresh, `q` close.
 
-**Diff view** (Diffview, `<Space>gd`/`<Space>gf`): at most one view per repo — pressing the
-key again focuses the existing view, and asking for the other kind (history vs working diff)
-replaces it instead of spawning more tabpages. The panel lists Staged changes above Changes,
+**Diff view** (Diffview, `<Space>gd`/`<Space>gf`): the review opens in its own tab, next to your
+editor; the top bar shows both on the right as `Editor` and `Changes` (or `History`), the one
+you're in highlighted, click to switch. At most one view per repo — from the editor the key
+opens or focuses it, inside it the same key takes you back to the editor, and asking for the
+other kind (history vs working diff) replaces it instead of spawning more tabs. The panel lists Staged changes above Changes,
 and navigation follows that order — `j`/`k`, the arrow keys and `<Tab>` all move staged-first,
 so crossing the section border goes the way the list reads. Files are always shown in full —
 unchanged regions are never folded. Where a line exists on only one side, Neovim's
@@ -74,9 +76,10 @@ unchanged regions are never folded. Where a line exists on only one side, Neovim
 dimmed in the diff view). Changed characters carry a per-side background tint — removed characters red, added characters green, VS Code style — instead of Neovim's default blue; the tint is pinned to the Frappe palette and re-applied when the colorscheme changes. Scrolling keeps the pair locked together in both directions: a wheel scroll on either pane — vertical or horizontal — drags the other with it (Neovim's own scroll-bind only follows the focused window), and scrolling onto a short or empty line keeps the horizontal position (the diff panes use `virtualedit=all`, so the cursor may sit past the end of a line, and `scrolloff=0`, which keeps long added/deleted blocks from throwing the view back while scrolling past them). Inside a block taller than the window the panes can briefly disagree — Neovim shows at most one screenful of filler — and line up again once you are past it. A one-column scroll map on the right pane's edge shows where the changes are in the whole file — red left half removed, green right half added, both for changed lines — with a lighter thumb over the visible part; a file that fits on screen maps line for line, longer files are scaled. Plain file windows get the same strip outside the diff view, fed by gitsigns' hunks, so uncommitted changes in a long file are easy to find; it hides itself when a file is clean and fits on screen. Review is read-only:
 HEAD and INDEX panes are forced non-writable (upstream lets `:w` on the index pane re-stage
 the file), while the worktree side of an unstaged file stays editable because it is the live
-file. The view's tabpage is sealed against buffer switching: buffer-line clicks, `Cmd+1..9`,
-the file pickers (`Cmd+E/P/R/T`, `Cmd+Shift+G/O/M`, `F12`) refuse to run inside it (a switch
-would replace a diff window's buffer and tear the review apart). `Cmd+B` toggles the view's
+file. Nothing that opens a file runs inside the review (it would replace a diff pane's file and
+tear the review apart): buffer-line clicks, `+`, `Cmd+1..9`, the pickers (`Cmd+E/P/R/T`,
+`Cmd+Shift+E/F/G/M`) switch to the editor tab and do their work there, the review stays open in
+its tab. `F12` in the working-tree pane jumps to the definition in the editor tab, from the same spot. `Cmd+B` toggles the view's
 own file-list panel — hidden → shown + focused, focused → hidden, exactly like the tree
 (width-matched at 34; `Enter`/`o`/`l`/double-click open the diff and move focus to it, `<Tab>`/`<S-Tab>` open the next/previous file and keep focus in the panel). In the diff panes `<Tab>`/`<S-Tab>` jump to the next/previous change in the current file instead, centred. Closing any piece of the view
 — `q`, `Cmd+W`, `:close` — closes the whole view, never a half of it; `:q` quits Neovim (see below).
