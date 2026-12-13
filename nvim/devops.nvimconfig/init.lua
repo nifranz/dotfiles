@@ -246,7 +246,21 @@ require('render-markdown').setup({})
 -- VS Code-style diff review: :DiffviewOpen puts every change -- modified, staged,
 -- untracked, conflicts -- in one tabpage: file list on the left, side-by-side
 -- old|new diff on the right. enhanced_diff_hl highlights changed words inside a
--- line, like VS Code. In the view: <Tab>/<S-Tab> next/prev file, g? help, q close.
+-- line, like VS Code. In the diff panes <Tab>/<S-Tab> jump to the next/previous
+-- change in the file; in the file panel they open the next/previous file. g? help,
+-- q close.
+
+---Diff panes: <Tab>/<S-Tab> jump between the changes of the current file
+---(native ]c / [c, count-aware) and centre the one landed on. At the last
+---(first) change the cursor stays; the file panel's <Tab> moves on.
+local function dv_hunk_jump(key)
+  return function()
+    local before = vim.api.nvim_win_get_cursor(0)
+    pcall(vim.cmd, 'normal! ' .. vim.v.count1 .. key)
+    if vim.api.nvim_win_get_cursor(0)[1] ~= before[1] then vim.cmd('normal! zz') end
+  end
+end
+
 require('diffview').setup({
   enhanced_diff_hl = true,
   -- pixel-match the nvim-tree sidebar (width 34) so the two left panels read as
@@ -259,7 +273,13 @@ require('diffview').setup({
   },
   keymaps = {
     -- diffview ships no close key; q is the VS Code habit
-    view               = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
+    -- '<tab>' / '<s-tab>' spelled exactly like diffview's defaults: its merge
+    -- keys on the lhs string, so a different spelling would map both
+    view               = {
+      { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } },
+      { 'n', '<tab>', dv_hunk_jump(']c'), { desc = 'Next change in this file' } },
+      { 'n', '<s-tab>', dv_hunk_jump('[c'), { desc = 'Previous change in this file' } },
+    },
     file_panel         = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
     file_history_panel = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
   },
@@ -622,6 +642,8 @@ require('nvim-tree').setup({
     end
     -- VS Code style: l opens/expands, h closes/collapses
     vim.keymap.set('n', 'l', api.node.open.edit, opts('Open'))
+    -- q does not close the tree (nvim-tree's default); <Space>b / Cmd+B do
+    vim.keymap.set('n', 'q', '<Nop>', opts('Nothing (tree stays open)'))
     vim.keymap.set('n', 'h', function()
       local node = api.tree.get_node_under_cursor()
       if node and node.type == 'directory' and node.open then
@@ -1336,6 +1358,9 @@ for i = 1, 9 do dmap({ 'n', 'i' }, tostring(i), function() goto_buf(i) end, 'Go 
 dmap({ 'n', 'i', 'v' }, 's', '<Cmd>write<CR>', 'Save')
 dmap('n', 'w', close_buf, 'Close buffer')
 dmap('n', 'b', sidebar_toggle, 'Toggle sidebar')
+-- <Space>b too, like diffview's own <leader>b for its file panel (inside a view
+-- diffview's buffer-local mapping answers instead)
+map('n', '<leader>b', sidebar_toggle, { desc = 'Toggle sidebar' })
 -- outside_view(...) refuses inside a diff view (see "Diffview view guards"):
 -- every picker that can land you in another file would tear the review apart.
 dmap('n', 'S-e', outside_view(function() require('nvim-tree.api').tree.open({ find_file = true }) end), 'Focus file tree')
