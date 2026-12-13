@@ -364,7 +364,35 @@ end
 --     sort is a no-op and border crossings would follow the old section
 --     order -- hand the constraint the sections in render-tree order instead,
 --     which is the display order.
+--  4. Red/green changed characters. With inline:char nvim paints changed
+--     characters inside a changed line with 'DiffText'; diffview re-points
+--     it at DiffviewDiffText on both sides and catppuccin renders that blue
+--     (#4c5778). VS Code tints removed characters red and added characters
+--     green instead: pin per-side groups to the frappe palette and rewrite
+--     each window's DiffText winhl entry once diffview applied its own.
 do
+  -- Divergence 4's groups. mix_hex blends palette colour a into base b at
+  -- weight t; the line-level tints (DiffAdd & co) sit near 0.2, character-
+  -- level marks need more presence to read as "this exact text changed".
+  local function mix_hex(a, b, t)
+    local function part(s, i) return tonumber(s:sub(i, i + 1), 16) end
+    local function chan(x, y) return math.floor(x * t + y * (1 - t) + 0.5) end
+    return string.format('#%02x%02x%02x',
+      chan(part(a, 2), part(b, 2)),
+      chan(part(a, 4), part(b, 4)),
+      chan(part(a, 6), part(b, 6)))
+  end
+
+  local function char_hl_apply()
+    local pal = require('catppuccin.palettes').get_palette('frappe')
+    vim.api.nvim_set_hl(0, 'DevopsDiffDeleteChar',
+      { bg = mix_hex(pal.red, pal.base, 0.45) }) -- side a: removed chars
+    vim.api.nvim_set_hl(0, 'DevopsDiffAddChar',
+      { bg = mix_hex(pal.green, pal.base, 0.45) }) -- side b: added chars
+  end
+  char_hl_apply()
+  vim.api.nvim_create_autocmd('ColorScheme', { callback = char_hl_apply })
+
   local ok_win, win_mod = pcall(require, 'diffview.scene.window')
   if ok_win and win_mod.Window and win_mod.Window.apply_file_winopts then
     local orig_afw = win_mod.Window.apply_file_winopts
@@ -372,6 +400,28 @@ do
       orig_afw(self)
       if self:is_valid() then
         vim.wo[self.id].foldenable = false
+        -- Divergence 4: re-point the DiffText entry per side -- a (old/
+        -- index, left) removed characters red, b (new/worktree, right)
+        -- added characters green. winhl arrives as the comma-joined string
+        -- diffview just set; anything unexpected leaves it untouched.
+        local sym = self.file and self.file.symbol
+        local grp
+        if sym == 'a' then grp = 'DevopsDiffDeleteChar'
+        elseif sym == 'b' then grp = 'DevopsDiffAddChar' end
+        if grp then
+          local wh = vim.wo[self.id].winhl
+          if type(wh) == 'string' and wh:find('DiffText:') then
+            local parts = vim.split(wh, ',')
+            local hit = false
+            for i, p in ipairs(parts) do
+              if p:match('^%s*DiffText%s*:') then
+                parts[i] = 'DiffText:' .. grp
+                hit = true
+              end
+            end
+            if hit then vim.wo[self.id].winhl = table.concat(parts, ',') end
+          end
+        end
       end
     end
   end
