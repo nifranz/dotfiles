@@ -4,9 +4,10 @@
 --   nvim <dir>  opens <dir> as a workspace: it becomes the cwd, the file tree roots
 --               there, and the dir is remembered. (A bare directory argument would
 --               otherwise just leave an empty buffer behind, since netrw is off.)
---   nvim        with no arguments shows a picker of the recently used directories,
---               with the start dir pinned as a special top entry.
---   :Recent     the same picker at any time (also Cmd+R).
+--   nvim        with no arguments starts on the home page (init.lua), which lists
+--               the recent directories -- 1..5 there open one.
+--   :Recent     a picker of the recently used directories, the start dir pinned as
+--               a special top entry (also Cmd+R).
 --
 -- Remembered dirs live in a JSON file at stdpath('state')/recent-dirs.json.
 -- The UI uses fzf-lua and the tree window nvim-tree -- both already part of the config.
@@ -168,13 +169,11 @@ function M.pick()
 end
 
 --- What startup means, wired to VimEnter in init.lua:
--- bare nvim -> picker (interactive only), dir arg -> workspace, file arg -> remember its project.
+-- bare nvim -> nothing here (the home page is the start screen and lists the
+-- recent dirs), dir arg -> workspace, file arg -> remember its project.
 function M.on_startup()
   local args = launch_args()
-  if #args == 0 then
-    if #vim.api.nvim_list_uis() > 0 then M.pick() end
-    return
-  end
+  if #args == 0 then return end
   local dir = resolve(args[1])
   if dir and vim.fn.isdirectory(dir) == 1 then
     M.workspace()
