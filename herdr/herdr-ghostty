@@ -1,0 +1,128 @@
+#!/bin/sh
+# herdr-ghostty: pop the focused herdr pane out into a new Ghostty window
+# running a second herdr client -- same session, workspace, tab, and pane.
+#
+# Trigger: the Ghostty keybind (cmd+shift+g, text:) types this script into
+# the focused pane; it also works as a herdr keys.command (type = "shell").
+#
+# How it works:
+#   1. Resolve the source pane's workspace / tab / cwd. Every process inside
+#      a herdr pane inherits HERDR_WORKSPACE_ID, HERDR_TAB_ID, HERDR_PANE_ID,
+#      HERDR_SOCKET_PATH and HERDR_BIN_PATH; anything missing is filled in
+#      with `herdr pane get` / `herdr pane current`.
+#   2. A newly attached herdr client is seeded with the server's *active*
+#      workspace and tab (clients may each view their own workspace/tab; the
+#      server keeps one default view, which follows the last client that
+#      navigated). If that server-wide view is not the source pane's, steer
+#      it with `workspace focus` + `tab focus` first so the new client seeds
+#      correctly. Those commands move *every* attached client, so they are
+#      skipped whenever the server view already matches.
+#   3. The window is created through Ghostty's AppleScript API (Ghostty >=
+#      1.3) with `command` set to the herdr client, so it attaches to the
+#      already-running server as a second client instead of spawning a
+#      separate process (macOS has no `+new-window` IPC; `open -n` does).
+#
+# First run triggers a macOS Automation prompt ("... wants to control
+# Ghostty"); allow it once and it stays silent afterwards.
+set -eu
+
+herdr="${HERDR_BIN_PATH:-$(command -v herdr 2>/dev/null || true)}"
+if [ -z "$herdr" ]; then
+  echo "herdr-ghostty: herdr binary not found (set HERDR_BIN_PATH)" >&2
+  exit 1
+fi
+
+# ---- resolve the source pane ----------------------------------------------
+pane="${HERDR_ACTIVE_PANE_ID:-${HERDR_PANE_ID:-}}"
+ws="${HERDR_ACTIVE_WORKSPACE_ID:-${HERDR_WORKSPACE_ID:-}}"
+tab="${HERDR_ACTIVE_TAB_ID:-${HERDR_TAB_ID:-}}"
+cwd="${HERDR_ACTIVE_PANE_CWD:-}"
+
+if [ -z "$ws" ] || [ -z "$tab" ] || [ -z "$cwd" ]; then
+  if [ -n "$pane" ]; then
+    info=$("$herdr" pane get "$pane")
+  else
+    info=$("$herdr" pane current)
+  fi
+  if [ -z "$ws" ]; then
+    ws=$(printf '%s\n' "$info" | jq -r '.result.pane.workspace_id // empty')
+  fi
+  if [ -z "$tab" ]; then
+    tab=$(printf '%s\n' "$info" | jq -r '.result.pane.tab_id // empty')
+  fi
+  if [ -z "$cwd" ]; then
+    cwd=$(printf '%s\n' "$info" |
+      jq -r '.result.pane.foreground_cwd // .result.pane.cwd // empty')
+  fi
+fi
+
+if [ -z "$ws" ] || [ -z "$tab" ]; then
+  echo "herdr-ghostty: could not resolve the pane's workspace/tab (is herdr running?)" >&2
+  exit 1
+fi
+if [ -z "$cwd" ]; then
+  cwd="$HOME"
+fi
+
+# ---- named session? ---------------------------------------------------------
+# Named sessions keep their socket at <config>/sessions/<name>/herdr.sock;
+# the default session's socket sits directly in the config dir.
+session=""
+case "${HERDR_SOCKET_PATH:-}" in
+  */sessions/*/herdr.sock)
+    rest="${HERDR_SOCKET_PATH#*/sessions/}"
+    session="${rest%%/*}"
+    ;;
+esac
+session="${session:-${HERDR_SESSION:-}}"
+
+# ---- steer the server-wide view if it drifted --------------------------------
+# A fresh client seeds from the server's active workspace/tab, so only nudge
+# the session when that view is not the source pane's.
+server_view=$({
+  "$herdr" workspace list 2>/dev/null |
+    jq -r '.result.workspaces[] | select(.focused == true) |
+           "\(.workspace_id) \(.active_tab_id)"'
+} 2>/dev/null || true)
+if [ "$server_view" != "$ws $tab" ]; then
+  if ! "$herdr" workspace focus "$ws" >/dev/null 2>&1 ||
+    ! "$herdr" tab focus "$tab" >/dev/null 2>&1; then
+    echo "herdr-ghostty: warning: could not steer the session view to $ws / $tab" >&2
+  fi
+fi
+
+# ---- open the window ---------------------------------------------------------
+# The new surface runs the herdr client directly (no shell in between), so it
+# attaches to the same server as a second client. `wait after command` keeps
+# the window visible if the client exits, so failures are not a flash.
+client_cmd="$herdr"
+if [ -n "$session" ]; then
+  client_cmd="$client_cmd --session $session"
+fi
+
+env_block=""
+if [ -n "${HERDR_CONFIG_PATH:-}" ]; then
+  env_block="HERDR_CONFIG_PATH=$HERDR_CONFIG_PATH"
+fi
+
+if [ -n "${HERDR_GHOSTTY_DEBUG:-}" ]; then
+  echo "herdr-ghostty: pane=${pane:-none} ws=$ws tab=$tab session=${session:-default} server_view=${server_view:-unknown}" >&2
+fi
+
+exec osascript - "$cwd" "$client_cmd" "$env_block" <<'EOF'
+on run argv
+  tell application "Ghostty"
+    activate
+    set cfg to new surface configuration
+    set initial working directory of cfg to item 1 of argv
+    set command of cfg to item 2 of argv
+    set wait after command of cfg to true
+    if (count of argv) > 2 and item 3 of argv is not "" then
+      set AppleScript's text item delimiters to linefeed
+      set environment variables of cfg to (text items of item 3 of argv)
+      set AppleScript's text item delimiters to ""
+    end if
+    new window with configuration cfg
+  end tell
+end run
+EOF
