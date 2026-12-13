@@ -28,7 +28,7 @@ Servers that aren't installed are just skipped, so you can drop any you don't ne
 
 **Closing things.** A file tab: its `×`, or `Cmd+W` for the current one. The review: `q` or `Cmd+W` inside it, or `×` on its last tab. A split: `Ctrl-w c`. Neovim: `:q` from anywhere.
 
-**Space menu and settings.** `Space` opens a panel at the bottom listing what can follow — groups like Git and Hunks lead to their own list, the diff view adds its own keys. Typed quickly, combinations run straight through; a key that leads nowhere just closes the panel and never reaches your file. `Esc` closes, `Backspace` goes up a level. `Space ,` (or `:Settings`) opens the settings: format on save, relative line numbers, the status-line percentage — a key flips one, choices are remembered across restarts (`:FormatToggle` and `Space ln` change and remember them too).
+**Space menu and settings.** `Space` opens a panel at the bottom listing what can follow — groups like Git and Hunks lead to their own list, the diff view adds its own keys. Typed quickly, combinations run straight through; a key that leads nowhere just closes the panel and never reaches your file. `Esc` closes, `Backspace` goes up a level. `Space ,` (or `:Settings`) opens the settings: format on save, relative line numbers, the status-line percentage, the diff view's file list as folders or flat (path muted after the name) — a key flips one, choices are remembered across restarts (`:FormatToggle` and `Space ln` change and remember them too).
 
 File icons come from `mini.icons`: Nerd Font glyphs coloured from the Catppuccin palette, close to VS Code's Catppuccin icon theme. It stands in for `nvim-web-devicons`, so the tree, the diff view and the pickers use it. Coming from an older version of this config, `:lua vim.pack.del({ 'nvim-web-devicons' })` removes the old icon plugin.
 
@@ -77,7 +77,7 @@ startup but stays empty until you first enter it: only then does Diffview load a
 review in its place, so it costs nothing at startup. Closing the review (`q`) leaves the empty
 `Diff` tab again. At most one view per repo — from the editor the key
 opens or focuses it, inside it the same key takes you back to the editor, and asking for the
-other kind (history vs working diff) replaces it instead of spawning more tabs. The panel lists Staged changes above Changes,
+other kind (history vs working diff) replaces it instead of spawning more tabs. The file list is laid out like VS Code's: each row is the folder indent, icon and file name, with the `+added -removed` counts and the status letter (`M`, `A`, `D`, `?` …) at the right edge; it has no caret or empty gutter, and like the tree no `~` below its last entry. The panel lists Staged changes above Changes,
 and navigation follows that order — `j`/`k`, the arrow keys and `<Tab>` all move staged-first,
 so crossing the section border goes the way the list reads. Files are always shown in full —
 unchanged regions are never folded. Where a line exists on only one side, Neovim's
