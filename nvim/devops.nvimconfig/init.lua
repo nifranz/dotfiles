@@ -1449,24 +1449,64 @@ do
     info = '\u{F05A}',   -- nf-fa-info_circle
   }
 
+  -- Branch and file path share what the rest of the bar leaves. The branch
+  -- shows at most BRANCH_MAX cells; when the two don't fit, the branch gives
+  -- way first (cut at the end, '…') down to BRANCH_MIN, then the path (cut at
+  -- the start, so the file name stays). Shorter branches are never padded.
+  local BRANCH_MAX, BRANCH_MIN = 20, 10
+
+  ---First `n` display cells of `s`, ending in '…' when cut.
+  local function cut_end(s, n)
+    if vim.api.nvim_strwidth(s) <= n then return s end
+    if n <= 1 then return n == 1 and '…' or '' end
+    local out = ''
+    for i = 0, vim.fn.strchars(s) - 1 do
+      local c = vim.fn.strcharpart(s, i, 1)
+      if vim.api.nvim_strwidth(out .. c) > n - 1 then break end
+      out = out .. c
+    end
+    return out .. '…'
+  end
+
+  ---Last `n` display cells of `s`, starting with '…' when cut.
+  local function cut_start(s, n)
+    if vim.api.nvim_strwidth(s) <= n then return s end
+    if n <= 1 then return n == 1 and '…' or '' end
+    local out = ''
+    for i = vim.fn.strchars(s) - 1, 0, -1 do
+      local c = vim.fn.strcharpart(s, i, 1)
+      if vim.api.nvim_strwidth(c .. out) > n - 1 then break end
+      out = c .. out
+    end
+    return '…' .. out
+  end
+
   function _G.DevopsStatusline()
     local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
     if not vim.api.nvim_win_is_valid(win) then win = vim.api.nvim_get_current_win() end
     local buf = vim.api.nvim_win_get_buf(win)
     local mode = MODES[vim.api.nvim_get_mode().mode:sub(1, 1)] or MODES.n
-    local kind = '%#DevopsSt' .. mode[2] .. '#'
+    local kind = 'DevopsSt' .. mode[2]
+
+    -- the bar as { highlight, text } pieces; branch and path are filled in
+    -- once the space for them is known
+    local parts = {}
+    local function add(hl, text) parts[#parts + 1] = { hl, text } end
+    local BRANCH, PATH = {}, {}
 
     -- left: mode, project, git
-    local s = kind .. ' ' .. mode[1] .. ' '
-      .. '%#DevopsStProj# ' .. esc(vim.fn.fnamemodify(vim.fn.getcwd(), ':t')) .. ' '
+    add(kind, ' ' .. mode[1] .. ' ')
+    add('DevopsStProj', ' ' .. vim.fn.fnamemodify(vim.fn.getcwd(), ':t') .. ' ')
     local head = vim.b[buf].gitsigns_head
-    if head and head ~= '' then
-      s = s .. '%#DevopsStGit# ' .. GLYPH.branch .. ' ' .. esc(head)
+    if head == '' then head = nil end
+    if head then
+      add('DevopsStGit', ' ' .. GLYPH.branch .. ' ')
+      parts[#parts + 1] = BRANCH
       local d = vim.b[buf].gitsigns_status_dict or {}
-      if (d.added or 0) > 0 then s = s .. ' %#DevopsStAdd#+' .. d.added end
-      if (d.changed or 0) > 0 then s = s .. ' %#DevopsStChg#~' .. d.changed end
-      if (d.removed or 0) > 0 then s = s .. ' %#DevopsStDel#-' .. d.removed end
-      s = s .. ' '
+      if (d.added or 0) > 0 then add('DevopsStAdd', ' +' .. d.added) end
+      if (d.changed or 0) > 0 then add('DevopsStChg', ' ~' .. d.changed) end
+      if (d.removed or 0) > 0 then add('DevopsStDel', ' -' .. d.removed) end
+      add('DevopsStGit', ' ')
     end
 
     -- middle: the file (or what a special window is)
@@ -1476,22 +1516,46 @@ do
       name = vim.api.nvim_buf_get_name(buf)
       name = name == '' and '[No Name]' or vim.fn.fnamemodify(name, ':~:.')
     end
-    s = s .. '%#DevopsStFile# %<' .. esc(name)
-    if vim.bo[buf].modified then s = s .. '%#DevopsStMod# ●' end
-    if vim.bo[buf].readonly or not vim.bo[buf].modifiable then
-      s = s .. '%#DevopsStFill# ' .. GLYPH.lock
-    end
+    add('DevopsStFile', ' ')
+    parts[#parts + 1] = PATH
+    if vim.bo[buf].modified then add('DevopsStMod', ' ●') end
+    if vim.bo[buf].readonly or not vim.bo[buf].modifiable then add('DevopsStFill', ' ' .. GLYPH.lock) end
+    local right_from = #parts + 1
 
     -- right: diagnostics, filetype, position, clock
-    s = s .. '%#DevopsStFill#%='
     local n = vim.diagnostic.count(buf)
     local sev = vim.diagnostic.severity
-    if (n[sev.ERROR] or 0) > 0 then s = s .. '%#DevopsStErr# ' .. GLYPH.err .. ' ' .. n[sev.ERROR] .. ' ' end
-    if (n[sev.WARN] or 0) > 0 then s = s .. '%#DevopsStWarn# ' .. GLYPH.warn .. ' ' .. n[sev.WARN] .. ' ' end
+    if (n[sev.ERROR] or 0) > 0 then add('DevopsStErr', ' ' .. GLYPH.err .. ' ' .. n[sev.ERROR] .. ' ') end
+    if (n[sev.WARN] or 0) > 0 then add('DevopsStWarn', ' ' .. GLYPH.warn .. ' ' .. n[sev.WARN] .. ' ') end
     local info = (n[sev.INFO] or 0) + (n[sev.HINT] or 0)
-    if info > 0 then s = s .. '%#DevopsStInfo# ' .. GLYPH.info .. ' ' .. info .. ' ' end
-    if ft ~= '' and not SPECIAL[ft] then s = s .. '%#DevopsStFill# ' .. esc(ft) .. ' ' end
-    return s .. '%#DevopsStPos# %l:%c  %p%% ' .. kind .. ' ' .. os.date('%H:%M') .. ' '
+    if info > 0 then add('DevopsStInfo', ' ' .. GLYPH.info .. ' ' .. info .. ' ') end
+    if ft ~= '' and not SPECIAL[ft] then add('DevopsStFill', ' ' .. ft .. ' ') end
+    local cur = vim.api.nvim_win_get_cursor(win)
+    local total = vim.api.nvim_buf_line_count(buf)
+    add('DevopsStPos', (' %d:%d  %d%% '):format(cur[1], cur[2] + 1, math.floor(cur[1] * 100 / total)))
+    add(kind, ' ' .. os.date('%H:%M') .. ' ')
+
+    -- share the leftover space: branch gives way first, then the path
+    local fixed = 0
+    for _, p in ipairs(parts) do
+      if p[2] then fixed = fixed + vim.api.nvim_strwidth(p[2]) end
+    end
+    local room = math.max(vim.o.columns - fixed - 1, 0) -- 1: keep a gap before the right side
+    local bw = head and math.min(vim.api.nvim_strwidth(head), BRANCH_MAX) or 0
+    local pw = vim.api.nvim_strwidth(name)
+    if bw + pw > room then
+      bw = math.max(math.min(bw, BRANCH_MIN), room - pw)
+      pw = math.max(room - bw, 0)
+    end
+    if head then BRANCH[1], BRANCH[2] = 'DevopsStGit', cut_end(head, bw) end
+    PATH[1], PATH[2] = 'DevopsStFile', cut_start(name, pw)
+
+    local s = ''
+    for i, p in ipairs(parts) do
+      if i == right_from then s = s .. '%#DevopsStFill#%=' end
+      s = s .. '%#' .. p[1] .. '#' .. esc(p[2])
+    end
+    return s
   end
 
   vim.o.laststatus = 3 -- one bar for all windows, like tmux's
