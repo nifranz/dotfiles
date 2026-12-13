@@ -195,6 +195,8 @@ macos_defaults(){
     # VSCODE
     # enable repeated key inputs by holding down a key in vscode
     defaults write com.microsoft.VSCode ApplePressAndHoldEnabled -bool false
+    # disable the language switch indicator bubbles
+    defaults write kCFPreferencesAnyApplication TSMLanguageIndicatorEnabled 0
 
     # FINDER - UI
     # always show file extensions 
