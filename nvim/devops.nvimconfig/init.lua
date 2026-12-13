@@ -24,14 +24,19 @@ local Settings = {
     relative_numbers = true,     -- relative line numbers (else absolute)
     statusline_percent = false,  -- percentage through the file in the status line
     diff_list_flat = false,      -- diff view's file list: flat (path after the name) or folders
+    tree_repo_branches = true,   -- file tree: branch next to every repo's folder
+    repos_show_clean = true,     -- review's Repositories: list repos without changes (muted)
   },
   labels = {
     format_on_save = 'Format on save',
     relative_numbers = 'Relative line numbers',
     statusline_percent = 'Status line: percentage through file',
     diff_list_flat = 'Diff file list: flat, path after the name',
+    tree_repo_branches = 'File tree: branch next to repo folders',
+    repos_show_clean = 'Review: list repos without changes',
   },
-  order = { 'format_on_save', 'relative_numbers', 'statusline_percent', 'diff_list_flat' },
+  order = { 'format_on_save', 'relative_numbers', 'statusline_percent', 'diff_list_flat',
+    'tree_repo_branches', 'repos_show_clean' },
   values = {},
 }
 do
@@ -332,6 +337,13 @@ end, {})
 require('gitsigns').setup({})
 require('render-markdown').setup({})
 
+-- The workspace's repos (lua/repos.lua): the folder's own repo and every repo
+-- in its subfolders, with branch and change counts, refreshed in the
+-- background. Used by the review (Repositories section, Space g r), the file
+-- tree (branch labels), the status line and the home page.
+local Repos = require('repos')
+Repos.setup()
+
 -- VS Code-style diff review: :DiffviewOpen puts every change -- modified, staged,
 -- untracked, conflicts -- in one tabpage: file list on the left, side-by-side
 -- old|new diff on the right. enhanced_diff_hl highlights changed words inside a
@@ -358,12 +370,26 @@ local function dv_sidebar_key()
   return { 'n', '<leader>b', function() _G.DevopsSidebarToggle() end, { desc = 'Focus / hide the file list' } }
 end
 
+---]r / [r: the next / previous repo with changes (its review).
+local function dv_repo_step_keys()
+  return {
+    { 'n', ']r', function() _G.NeoCodeRepoStep(1) end, { desc = 'Next repo with changes' } },
+    { 'n', '[r', function() _G.NeoCodeRepoStep(-1) end, { desc = 'Previous repo with changes' } },
+  }
+end
+
 local function dv_panel_keys()
   local focus = require('diffview.actions').focus_entry
-  local keys = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } }, dv_sidebar_key() }
-  for _, lhs in ipairs({ '<cr>', 'o', 'l', '<2-LeftMouse>' }) do -- diffview's own spellings
-    keys[#keys + 1] = { 'n', lhs, focus, { desc = 'Open the diff and focus it' } }
+  local keys = { { 'n', 'q', function() _G.NeoCodeCloseReview() end, { desc = 'Close the review' } }, dv_sidebar_key() }
+  -- on a row of the Repositories section: switch to that repo's review
+  local function open()
+    if _G.NeoCodeRepoRowOpen and _G.NeoCodeRepoRowOpen() then return end
+    focus()
   end
+  for _, lhs in ipairs({ '<cr>', 'o', 'l', '<2-LeftMouse>' }) do -- diffview's own spellings
+    keys[#keys + 1] = { 'n', lhs, open, { desc = 'Open the diff and focus it' } }
+  end
+  vim.list_extend(keys, dv_repo_step_keys())
   return keys
 end
 
@@ -431,10 +457,11 @@ local function dv_load()
     -- '<tab>' / '<s-tab>' spelled exactly like diffview's defaults: its merge
     -- keys on the lhs string, so a different spelling would map both
     view               = {
-      { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } },
+      { 'n', 'q', function() _G.NeoCodeCloseReview() end, { desc = 'Close the review' } },
       { 'n', '<tab>', dv_hunk_jump(']c'), { desc = 'Next change in this file' } },
       { 'n', '<s-tab>', dv_hunk_jump('[c'), { desc = 'Previous change in this file' } },
       dv_sidebar_key(),
+      unpack(dv_repo_step_keys()),
     },
     -- opening a file from a panel moves focus to its diff (focus_entry);
     -- folders still just fold/unfold. <tab>/<s-tab> keep focus in the panel.
@@ -790,9 +817,37 @@ do
       local comp = panel.components.path.comp
       comp:add_line(pl:truncate(pl:vim_fnamemodify(panel.adapter.ctx.toplevel, ':~'), width - 6),
         'DiffviewFilePanelRootPath')
-      if conf.show_help_hints and panel.help_mapping then
+      local help = conf.show_help_hints and panel.help_mapping
+      if help then
         comp:add_text('Help: ', 'DiffviewFilePanelPath')
         comp:add_line(panel.help_mapping, 'DiffviewFilePanelCounter')
+        comp:add_line()
+      end
+
+      -- Repositories, when the workspace has more than one: this review's
+      -- repo marked ›, the others to switch to (Enter, ]r / [r). Branch muted
+      -- after the name, the number of changes at the edge; repos without
+      -- changes muted (or left out: setting "Review: list repos without
+      -- changes"). Their buffer lines go to panel.neocode_repo_rows.
+      panel.neocode_repo_rows = {}
+      local repos = Repos.list()
+      if #repos > 1 then
+        local here = vim.uv.fs_realpath(panel.adapter.ctx.toplevel) or panel.adapter.ctx.toplevel
+        local ln = 1 + (help and 2 or 0) -- lines so far: root path (+ help, blank)
+        comp:add_line('Repositories', 'DiffviewFilePanelTitle')
+        ln = ln + 1
+        for _, r in ipairs(repos) do
+          local cur, n = r.path == here, r.changes
+          if cur or n == nil or n > 0 or Settings.get('repos_show_clean') then
+            local clean = n == 0
+            row(comp, width, { { cur and '› ' or '  ', 'DiffviewFilePanelSelected' } }, r.name,
+              cur and 'DiffviewFilePanelSelected' or clean and 'DiffviewFilePanelPath' or 'DiffviewFilePanelFileName',
+              Repos.branch_label(r),
+              { { n == nil and '·' or clean and '–' or tostring(n), clean and 'DiffviewFilePanelPath' or 'DiffviewFilePanelCounter' } })
+            ln = ln + 1
+            panel.neocode_repo_rows[ln] = r.path
+          end
+        end
         comp:add_line()
       end
 
@@ -845,6 +900,20 @@ do
         local p = v.panel
         if p and p.winid and vim.api.nvim_win_is_valid(p.winid)
           and (args.event == 'VimResized' or resized[p.winid]) then
+          pcall(function() p:render(); p:redraw() end)
+        end
+      end
+    end,
+  })
+  -- new repo numbers (branch, changes): the Repositories rows follow
+  Settings.watch('repos_show_clean', function() vim.api.nvim_exec_autocmds('User', { pattern = 'NeoCodeRepos' }) end)
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'NeoCodeRepos',
+    callback = function()
+      local ok_lib, lib = pcall(require, 'diffview.lib')
+      for _, v in ipairs(ok_lib and lib.views or {}) do
+        local p = v.panel
+        if v.files and v.files.working and p and p.winid and vim.api.nvim_win_is_valid(p.winid) then
           pcall(function() p:render(); p:redraw() end)
         end
       end
@@ -1119,6 +1188,55 @@ function GitBadges:icons(node)
   return nil
 end
 
+-- Branch labels: a repo's folder in the tree shows its branch after the
+-- name, muted -- "infra  main ↑2" (ahead / behind its upstream). A setting
+-- (File tree: branch next to repo folders).
+local RepoBranches = require('nvim-tree.api').Decorator:extend()
+function RepoBranches:new()
+  self.enabled, self.highlight_range, self.icon_placement = true, 'none', 'after'
+end
+local repo_by_name -- basename -> { repo, ... }: a cheap filter before realpath
+function RepoBranches:icons(node)
+  if not Settings.get('tree_repo_branches') or node.type ~= 'directory' or not repo_by_name then return nil end
+  local cands = repo_by_name[node.name]
+  if not cands then return nil end
+  local path = vim.uv.fs_realpath(node.absolute_path) or node.absolute_path
+  for _, r in ipairs(cands) do
+    if r.path == path then
+      local label = Repos.branch_label(r)
+      if label ~= '' then return { { str = ' ' .. label, hl = { 'DevopsTreeBranch' } } } end
+    end
+  end
+end
+local function tree_branch_hl()
+  local p = require('catppuccin.palettes').get_palette('frappe')
+  vim.api.nvim_set_hl(0, 'DevopsTreeBranch', { fg = p.overlay0, italic = true })
+end
+tree_branch_hl()
+vim.api.nvim_create_autocmd('ColorScheme', { callback = tree_branch_hl })
+
+---Redraw the tree's rows (no rescan) when the labels change.
+local tree_labels_drawn
+local function tree_redraw_labels(force)
+  local by, sig = {}, {}
+  for _, r in ipairs(Repos.repos) do
+    local n = vim.fs.basename(r.path)
+    by[n] = by[n] or {}
+    table.insert(by[n], r)
+    sig[#sig + 1] = r.path .. '=' .. Repos.branch_label(r)
+  end
+  repo_by_name = by
+  local s = table.concat(sig, '\n') .. tostring(Settings.get('tree_repo_branches'))
+  if s == tree_labels_drawn and not force then return end
+  tree_labels_drawn = s
+  pcall(function()
+    local ex = require('nvim-tree.core').get_explorer()
+    if ex and ex.renderer then ex.renderer:draw() end
+  end)
+end
+vim.api.nvim_create_autocmd('User', { pattern = 'NeoCodeRepos', callback = function() tree_redraw_labels() end })
+Settings.watch('tree_repo_branches', function() tree_redraw_labels(true) end)
+
 require('nvim-tree').setup({
   view = { width = 34, cursorline = true }, -- highlight the whole current row, not just the cursor
   sync_root_with_cwd = true,
@@ -1126,7 +1244,7 @@ require('nvim-tree').setup({
   -- builtin decorators, minus "Git" (its glyphs are replaced by GitBadges)
   renderer = {
     group_empty = true,
-    decorators = { 'Open', 'Hidden', 'Modified', 'Bookmark', 'Diagnostics', 'Copied', 'Cut', GitBadges },
+    decorators = { 'Open', 'Hidden', 'Modified', 'Bookmark', 'Diagnostics', 'Copied', 'Cut', GitBadges, RepoBranches },
   },
   git = { enable = true, ignore = false }, -- show git-ignored files too, just dimmed
   filters = { dotfiles = false },
@@ -1361,8 +1479,8 @@ local DV_HOME_TEXT = {
   '',
   '  Diff',
   '',
-  '  The review of this repository opens here.',
-  '  Not a git repository? Open a file inside one and press Space g d.',
+  '  The review of this folder\'s repositories opens here.',
+  '  No git repository in this folder or the ones below it.',
 }
 
 ---Make the Diff placeholder tab (last position) unless a review or one
@@ -1451,13 +1569,47 @@ local function dv_reveal(view, src)
   if view.files:len() > 0 then pcall(step, view.cur_entry) end -- already loaded
 end
 
+---The repo a view reviews (real path).
+local function dv_view_root(v)
+  return dv_real(v and v.adapter and v.adapter.ctx and v.adapter.ctx.toplevel)
+end
+
+---A working-changes review (not a file history).
+local function dv_is_review(v)
+  return v ~= nil and v.files ~= nil and v.files.working ~= nil
+end
+
+---The open view of `kind` for repo `root`, if any.
+local function dv_find_view(root, kind)
+  local lib = dv_lib()
+  for _, v in ipairs((lib and lib.views) or {}) do
+    if v.tabpage and vim.api.nvim_tabpage_is_valid(v.tabpage) and dv_view_root(v) == root
+      and (not kind or dv_kind(v) == kind) then
+      return v
+    end
+  end
+end
+
+---No file to take the repo from (home page, the tree, a folder of repos):
+---the first repo with changes, else the first one.
+local function dv_default_root()
+  local list = Repos.list()
+  for _, r in ipairs(list) do if (r.changes or 0) > 0 then return r.path end end
+  return list[1] and list[1].path
+end
+
 ---Open a view of `kind`, or focus / replace the one for this repo.
+---Each repo has its own review (diffview reviews one repo); the bar shows
+---them as one Diff tab (the last one used) and the Repositories section /
+---Space g r switch between them.
 ---@param kind string panel filetype identifying the view kind
 ---@param cmd string diffview command to run when opening fresh
-local function dv_open(kind, cmd)
+---@param root? string repo to review (a switch); default: the file's repo
+local function dv_open(kind, cmd, root)
   dv_load()
   local lib = dv_lib()
   if not lib then return vim.cmd(cmd) end
+  root = dv_real(root)
   -- from the Diff placeholder: work from the editor's file (its path, line,
   -- repo, and % for the history); the review then replaces the placeholder
   if dv_is_home() then vim.api.nvim_set_current_tabpage(dv_editor_tab()) end
@@ -1467,6 +1619,7 @@ local function dv_open(kind, cmd)
   if kind == 'DiffviewFiles' and vim.bo.buftype == '' and vim.fn.expand('%') ~= '' then
     local pos = vim.api.nvim_win_get_cursor(0)
     src = { path = dv_real(vim.fn.expand('%:p')), lnum = pos[1], col = pos[2] }
+    if root and not vim.startswith(src.path, root .. '/') then src = nil end
   end
 
   local function close(view)
@@ -1475,26 +1628,26 @@ local function dv_open(kind, cmd)
   end
 
   local cur = lib.get_current_view()
-  if cur then
+  if cur and not (root and dv_view_root(cur) ~= root) then
     if dv_kind(cur) == kind then return dv_to_editor() end -- pressed again: back to the editor
     close(cur)
   else
-    local root = dv_real(dv_repo_root())
-    for _, v in ipairs(lib.views or {}) do
-      local tp = v.tabpage
-      local repo = dv_real(v.adapter and v.adapter.ctx and v.adapter.ctx.toplevel)
-      if tp and vim.api.nvim_tabpage_is_valid(tp) and root and repo == root then
-        if dv_kind(v) == kind then
-          vim.api.nvim_set_current_tabpage(tp) -- focus, don't spawn
-          return dv_reveal(v, src)
-        end
-        close(v) -- asked for the other kind: replace it
-        break
+    root = root or dv_real(dv_repo_root()) or dv_real(dv_default_root())
+    local v = root and dv_find_view(root)
+    if v then
+      if dv_kind(v) == kind then
+        vim.api.nvim_set_current_tabpage(v.tabpage) -- focus, don't spawn
+        return dv_reveal(v, src)
       end
+      close(v) -- asked for the other kind: replace it
     end
   end
   lib.dispose_stray_views() -- drop views whose tabpage was closed by hand
-  vim.cmd(cmd)
+  if root and kind == 'DiffviewFiles' then
+    require('diffview').open({ '-C' .. root })
+  else
+    vim.cmd(cmd)
+  end
   local view = lib.get_current_view()
   if view then
     -- the review takes the placeholder's place: diffview opened it right
@@ -1502,6 +1655,68 @@ local function dv_open(kind, cmd)
     dv_close_home()
     dv_reveal(view, src)
   end
+end
+
+---Show repo `root`'s review: its waiting review comes forward, or a new one
+---opens. Focus lands in its file list.
+local function dv_switch_repo(root)
+  if not root then return end
+  local waiting = dv_find_view(dv_real(root), 'DiffviewFiles')
+  dv_open('DiffviewFiles', 'DiffviewOpen', root)
+  local v = dv_find_view(dv_real(root), 'DiffviewFiles')
+  if not (v and v.panel) then return end
+  if waiting then return pcall(function() v.panel:focus() end) end
+  -- a new review opens its first change after loading, and a layout change
+  -- (one pane for a new file) moves the focus: back to the list after that
+  local listener
+  listener = function()
+    vim.schedule(function()
+      pcall(v.emitter.off, v.emitter, listener, 'file_open_post')
+      pcall(function() v.panel:focus() end)
+    end)
+  end
+  v.emitter:on('file_open_post', listener)
+end
+
+---Enter on a Repositories row: switch to that repo. Returns true if it was one.
+function _G.NeoCodeRepoRowOpen()
+  local view = dv_current()
+  local rows = view and view.panel and view.panel.neocode_repo_rows
+  local root = rows and rows[vim.fn.line('.')]
+  if not root then return false end
+  if root ~= dv_view_root(view) then dv_switch_repo(root) end
+  return true
+end
+
+---]r / [r: the next / previous repo with changes, round the list.
+function _G.NeoCodeRepoStep(dir)
+  local here = dv_view_root(dv_current()) or dv_real(dv_repo_root())
+  local list = vim.tbl_filter(function(r) return (r.changes or 0) > 0 or r.path == here end, Repos.list())
+  if #list < 2 then return vim.notify('No other repo has changes', vim.log.levels.INFO) end
+  local at = 0
+  for i, r in ipairs(list) do if r.path == here then at = i end end
+  dv_switch_repo(list[(at - 1 + dir) % #list + 1].path)
+end
+
+---Space g r: pick a repo of the workspace, review its changes.
+local function repo_picker()
+  local list = Repos.list()
+  if #list == 0 then return vim.notify('No git repository in ' .. vim.fn.getcwd(), vim.log.levels.INFO) end
+  local w = 0
+  for _, r in ipairs(list) do w = math.max(w, vim.fn.strdisplaywidth(r.name)) end
+  local lines, by_line = {}, {}
+  for _, r in ipairs(list) do
+    local n = r.changes == nil and '' or r.changes == 0 and 'no changes'
+      or (r.changes .. (r.changes == 1 and ' change' or ' changes'))
+    local line = r.name .. (' '):rep(w - vim.fn.strdisplaywidth(r.name) + 2)
+      .. Repos.branch_label(r) .. (n ~= '' and ('  · ' .. n) or '')
+    lines[#lines + 1] = line
+    by_line[line] = r.path
+  end
+  require('fzf-lua').fzf_exec(lines, {
+    prompt = 'Repo> ',
+    actions = { ['default'] = function(sel) if sel[1] then dv_switch_repo(by_line[sel[1]]) end end },
+  })
 end
 
 -- the Diff placeholder: made at startup and again when a review closes;
@@ -1550,9 +1765,15 @@ local DvTabs = setmetatable({}, { __mode = 'k' }) -- [view] = { list = { {key,la
 -- the file list stays active; set with the editor's home page (section 7)
 local dv_home_show, dv_home_hide
 
+---The repo a file entry belongs to (real path).
+local function dv_entry_root(f)
+  return dv_real(f.adapter and f.adapter.ctx and f.adapter.ctx.toplevel) or ''
+end
+
 local function dv_entry_key(f)
   if f.commit and f.commit.hash then return f.commit.hash .. ':' .. f.path end
-  return (f.kind or '') .. ':' .. f.path
+  -- the repo is part of it: values.yaml in two repos are two tabs
+  return dv_entry_root(f) .. '|' .. (f.kind or '') .. ':' .. f.path
 end
 
 local function dv_entry_label(f)
@@ -1564,10 +1785,31 @@ local function dv_entry_label(f)
   return name
 end
 
+-- The reviews of all repos share one tab list -- a feature's changes across
+-- repos line up side by side; a file history keeps its own.
+local DvShared = { list = {} }
+local DvHooked = setmetatable({}, { __mode = 'k' }) -- [view] = true once tracked
+
 local function dv_tabs(view)
+  if dv_is_review(view) then return DvShared end
   local t = DvTabs[view]
   if not t then t = { list = {} }; DvTabs[view] = t end
   return t
+end
+
+-- The review the Diff tab shows: the last one entered. The other repos'
+-- reviews wait in their own (hidden) tab pages.
+local dv_active
+local function dv_shown_review()
+  local lib = dv_lib()
+  local first
+  for _, v in ipairs((lib and lib.views) or {}) do
+    if dv_is_review(v) and v.tabpage and vim.api.nvim_tabpage_is_valid(v.tabpage) then
+      if v == dv_active then return v end
+      first = first or v
+    end
+  end
+  return first
 end
 
 -- files the user opened in the editor (a normal window in the editor tab)
@@ -1601,13 +1843,13 @@ local function dv_add_tab(view, f)
   for i, e in ipairs(t.list) do -- the passing (preview) tab makes room
     if not e.kept then table.remove(t.list, i) at = i break end
   end
-  table.insert(t.list, at, { key = key, label = dv_entry_label(f), file = f, kept = false })
+  table.insert(t.list, at, { key = key, label = dv_entry_label(f), file = f, kept = false, root = dv_entry_root(f) })
 end
 
 ---The tab of the change shown right now, kept: going into the diff means
 ---it isn't just passing by.
 local function dv_keep_current(view)
-  local t = DvTabs[view]
+  local t = dv_tabs(view)
   if not (t and view.cur_entry) then return end
   local key = dv_entry_key(view.cur_entry)
   for _, e in ipairs(t.list) do if e.key == key then e.kept = true end end
@@ -1622,8 +1864,9 @@ local function dv_focus_in_pane(view)
 end
 
 local function dv_track(view)
-  if not (view and view.emitter) or dv_tabs(view).hooked then return end
-  dv_tabs(view).hooked = true
+  if not (view and view.emitter) or DvHooked[view] then return end
+  DvHooked[view] = true
+  if dv_is_review(view) then dv_active = view end
   if view.cur_entry then dv_add_tab(view, view.cur_entry) end
   view.emitter:on('file_open_post', function(_, f)
     if dv_home_hide then pcall(dv_home_hide, view) end -- a change is open again
@@ -1656,13 +1899,37 @@ vim.api.nvim_create_autocmd('WinEnter', {
   end,
 })
 
----Open tab `i` of the review in this tab page.
+-- entering a repo's review makes it the one the Diff tab shows; the change
+-- it shows gets its tab back if that was closed meanwhile
+vim.api.nvim_create_autocmd('TabEnter', {
+  callback = function()
+    local view = dv_current()
+    if not dv_is_review(view) then return end
+    dv_active = view
+    if view.cur_entry and not view.nulled then pcall(dv_add_tab, view, view.cur_entry) end
+    Repos.refresh_soon(100)
+    vim.cmd.redrawtabline()
+  end,
+})
+
+---Open tab `i` of the review in this tab page -- in a review, possibly a
+---change of another repo: that repo's review comes forward first.
 local function dv_tab_select(i)
   local view = dv_current()
-  local t = view and DvTabs[view]
+  local t = view and dv_tabs(view)
   local e = t and t.list[i]
   if not e then return end
   e.kept = true
+  if dv_is_review(view) and e.root and e.root ~= dv_view_root(view) then
+    local other = dv_find_view(e.root, 'DiffviewFiles')
+    if not other then
+      table.remove(t.list, i)
+      vim.cmd.redrawtabline()
+      return vim.notify(e.label .. ': its repo is no longer open in the review', vim.log.levels.INFO)
+    end
+    vim.api.nvim_set_current_tabpage(other.tabpage)
+    view = other
+  end
   if dv_kind(view) == 'DiffviewFiles' then
     -- the file list is rebuilt on refresh: find the change by path and kind
     local hit
@@ -1685,7 +1952,7 @@ end
 ---file list still there to pick the next change from (q closes the review).
 local function dv_tab_close(i)
   local view = dv_current()
-  local t = view and DvTabs[view]
+  local t = view and dv_tabs(view)
   local e = t and t.list[i]
   if not e then return end
   local shown = view.cur_entry and dv_entry_key(view.cur_entry) == e.key
@@ -1703,6 +1970,38 @@ local function dv_tab_close(i)
   if shown then dv_tab_select(math.min(i, #t.list)) end
   vim.cmd.redrawtabline()
 end
+
+---q / Cmd+W in the review: the Diff tab goes, every repo's review with it
+---(a file history closes alone).
+function _G.NeoCodeCloseReview()
+  local view, lib = dv_current(), dv_lib()
+  if not (view and lib) then return end
+  if not dv_is_review(view) then return vim.cmd.DiffviewClose() end
+  for _, v in ipairs(vim.list_slice(lib.views or {})) do
+    if dv_is_review(v) then
+      pcall(function() v:close() end)
+      pcall(lib.dispose_view, v)
+    end
+  end
+end
+
+-- a closed review takes its repo's tabs along
+vim.api.nvim_create_autocmd('User', {
+  pattern = 'DiffviewViewClosed',
+  callback = function()
+    vim.schedule(function()
+      local open = {}
+      local lib = dv_lib()
+      for _, v in ipairs((lib and lib.views) or {}) do
+        if dv_is_review(v) and v.tabpage and vim.api.nvim_tabpage_is_valid(v.tabpage) then
+          open[dv_view_root(v)] = true
+        end
+      end
+      DvShared.list = vim.tbl_filter(function(e) return e.root and open[e.root] end, DvShared.list)
+      vim.cmd.redrawtabline()
+    end)
+  end,
+})
 
 function _G.DevopsDiffTabClick(i) dv_tab_select(i) end
 function _G.DevopsDiffTabClose(i) dv_tab_close(i) end
@@ -2262,13 +2561,24 @@ function _G.BufTabline()
   if in_diff then
     -- the review's own tabs: the changes opened in it
     local view = dv_current()
-    local list = (view and DvTabs[view] and DvTabs[view].list) or {}
-    local shown = view and view.cur_entry and dv_entry_key(view.cur_entry)
+    local list = view and dv_tabs(view).list or {}
+    local shown = view and not view.nulled and view.cur_entry and dv_entry_key(view.cur_entry)
+    -- the same name from two repos: each tab names its repo ("values.yaml · infra")
+    local roots_of = {}
+    for _, e in ipairs(list) do
+      roots_of[e.label] = roots_of[e.label] or {}
+      roots_of[e.label][e.root or ''] = true
+    end
     for i, e in ipairs(list) do
       local st = e.file and e.file.status
       local tone = (st == 'A' or st == '?') and 'Add' or st == 'D' and 'Del'
         or (st == 'M' or st == 'R' or st == 'C' or st == 'T') and 'Chg' or nil
-      add_tab(i, e.label, e.key == shown, i, 'DevopsDiffTabClick', 'DevopsDiffTabClose', false, not e.kept, tone)
+      local label = e.label
+      if e.root and vim.tbl_count(roots_of[e.label]) > 1 then
+        local r = Repos.find(e.root)
+        label = label .. ' · ' .. (r and r.name or vim.fs.basename(e.root))
+      end
+      add_tab(i, label, e.key == shown, i, 'DevopsDiffTabClick', 'DevopsDiffTabClose', false, not e.kept, tone)
     end
   else
     for i, b in ipairs(listed_bufs()) do
@@ -2285,10 +2595,15 @@ function _G.BufTabline()
   local tps = vim.api.nvim_list_tabpages()
   if #tps > 1 then
     local lib, curtp, editors = dv_lib(), vim.api.nvim_get_current_tabpage(), 0
+    -- one Diff block for all repos' reviews: the one shown (last used), or
+    -- the current one while in a review; the others wait in hidden tab pages
+    local shown = dv_shown_review()
     for t, tp in ipairs(tps) do
       local view = lib and lib.tabpage_to_view(tp)
       local label
-      if view then
+      if view and dv_is_review(view) and view ~= shown then
+        goto next_page
+      elseif view then
         label = dv_kind(view) == 'DiffviewFileHistory' and 'History' or 'Diff'
       elseif dv_is_home(tp) then
         label = 'Diff'
@@ -2300,6 +2615,7 @@ function _G.BufTabline()
         or ((view or dv_is_home(tp)) and not in_diff and 'DevopsTabDiffLabel' or 'DevopsTab')
       pages = pages .. '%#DevopsTabFill# %#' .. hl .. '#%' .. t .. 'T  ' .. label .. '  %T'
       pages_w = pages_w + vim.api.nvim_strwidth(label) + 5
+      ::next_page::
     end
   end
 
@@ -2461,10 +2777,35 @@ local function home_content(kind, width, view)
     line({ 'Pick a change from the list to open it', 'DevopsHomeMuted' })
   else
     local where = vim.fn.fnamemodify(vim.fn.getcwd(), ':~')
-    local head = vim.trim(vim.fn.system({ 'git', '-C', vim.fn.getcwd(), 'branch', '--show-current' }))
-    if vim.v.shell_error == 0 and head ~= '' then where = where .. '  ' .. head end
+    local repos = Repos.list()
+    if #repos < 2 then
+      local head = vim.trim(vim.fn.system({ 'git', '-C', vim.fn.getcwd(), 'branch', '--show-current' }))
+      if vim.v.shell_error == 0 and head ~= '' then where = where .. '  ' .. head end
+    end
     line({ where, 'DevopsHomeText' })
     line({ home_info(), 'DevopsHomeMuted' })
+    -- a folder of repos: each with its branch and changes (up to 8)
+    if #repos > 1 then
+      line()
+      local nw, bw = 0, 0
+      for i, r in ipairs(repos) do
+        if i > 8 then break end
+        nw = math.max(nw, vim.fn.strdisplaywidth(r.name))
+        bw = math.max(bw, vim.fn.strdisplaywidth(Repos.branch_label(r)))
+      end
+      for i, r in ipairs(repos) do
+        if i > 8 then
+          line({ ('… %d more (Space g r)'):format(#repos - 8), 'DevopsHomeMuted' })
+          break
+        end
+        local b = Repos.branch_label(r)
+        local n = r.changes == nil and '' or r.changes == 0 and 'clean'
+          or (r.changes .. (r.changes == 1 and ' change ' or ' changes'))
+        line({ r.name .. (' '):rep(nw - vim.fn.strdisplaywidth(r.name)), 'DevopsHomeText' },
+          { '   ' .. b .. (' '):rep(bw - vim.fn.strdisplaywidth(b)), 'DevopsHomeMuted' },
+          { '   ' .. n .. (' '):rep(9 - vim.fn.strdisplaywidth(n)), (r.changes or 0) > 0 and 'DevopsHomeKey' or 'DevopsHomeMuted' })
+      end
+    end
   end
   line()
   -- the recent projects (lua/recent.lua), numbered: 1..5 on the page open one
@@ -2501,6 +2842,10 @@ local function home_content(kind, width, view)
     { 'Space ,', 'Settings' },
     { 'Cmd+B', 'File tree' },
   }
+  if #Repos.repos > 1 then -- a folder of repos: the keys to move between them
+    table.insert(keys, diff and 3 or 5, diff and { ']r  [r', 'Next / previous repo with changes' }
+      or { 'Space g r', 'Review another repo' })
+  end
   local kw, dw = 0, 0
   for _, k in ipairs(keys) do
     kw = math.max(kw, vim.fn.strdisplaywidth(k[1]))
@@ -2612,18 +2957,19 @@ vim.api.nvim_create_autocmd('User', {
 })
 
 -- keep pages centred when windows change size, current when the project does
-vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized', 'DirChanged' }, {
-  callback = function()
-    for _, w in ipairs(vim.api.nvim_list_wins()) do
-      local b = vim.api.nvim_win_get_buf(w)
-      if vim.bo[b].filetype == 'devopshome' and vim.api.nvim_win_get_config(w).relative == '' then
-        local info = vim.fn.getwininfo(w)[1]
-        pcall(home_fill, b, 'editor', info.width - info.textoff, info.height)
-      end
+local function home_redraw_all()
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    local b = vim.api.nvim_win_get_buf(w)
+    if vim.bo[b].filetype == 'devopshome' and vim.api.nvim_win_get_config(w).relative == '' then
+      local info = vim.fn.getwininfo(w)[1]
+      pcall(home_fill, b, 'editor', info.width - info.textoff, info.height)
     end
-    for view, _ in pairs(dv_home_wins) do pcall(dv_home_show, view) end
-  end,
-})
+  end
+  for view, _ in pairs(dv_home_wins) do pcall(dv_home_show, view) end
+end
+vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized', 'DirChanged' }, { callback = home_redraw_all })
+-- new repo numbers: the page's repo table follows
+vim.api.nvim_create_autocmd('User', { pattern = 'NeoCodeRepos', callback = home_redraw_all })
 
 -- startup without a file: the page instead of an empty [No Name] buffer
 vim.api.nvim_create_autocmd('VimEnter', {
@@ -2678,7 +3024,7 @@ function _G.BufTablineClose(bufnr) close_buffer(bufnr) end
 
 local function close_buf()
   -- inside a view, closing means closing the whole view: it's one atomic unit
-  if dv_current() then return vim.cmd.DiffviewClose() end
+  if dv_current() then return NeoCodeCloseReview() end
   if dv_is_home() then return dv_to_editor() end -- nothing to close in the empty Diff tab
   local b = vim.api.nvim_get_current_buf()
   if not vim.bo[b].buflisted then return end -- the tree, a panel, help: not a file tab
@@ -2792,6 +3138,24 @@ do
     return '…' .. out
   end
 
+  ---The repo name of buffer `buf`'s file, when the workspace has more than
+  ---one repo (else nil). Cached per file name; new repo numbers clear it.
+  local repo_names = {}
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'NeoCodeRepos',
+    callback = function() repo_names = {}; vim.cmd.redrawstatus() end,
+  })
+  local function status_repo_name(buf)
+    if #Repos.repos < 2 then return nil end
+    local file = vim.api.nvim_buf_get_name(buf)
+    if file == '' or file:find('^%a+://') then return nil end
+    if repo_names[file] == nil then
+      local r = Repos.find(file)
+      repo_names[file] = r and r.name or false
+    end
+    return repo_names[file] or nil
+  end
+
   function _G.DevopsStatusline()
     local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
     if not vim.api.nvim_win_is_valid(win) then win = vim.api.nvim_get_current_win() end
@@ -2811,6 +3175,9 @@ do
     local label = head or vim.fn.fnamemodify(vim.fn.getcwd(), ':t')
     add(kind, ' ' .. mode[1] .. ' ')
     add('DevopsStSep' .. mode[2] .. 'Blk', GLYPH.right)
+    -- several repos in the workspace: whose branch it is ("infra  main")
+    local repo = head and status_repo_name(buf)
+    if repo then add('DevopsStProj', ' ' .. repo) end
     add('DevopsStProj', ' ' .. (head and GLYPH.branch or GLYPH.folder) .. ' ')
     parts[#parts + 1] = BRANCH
     add('DevopsStProj', ' ')
@@ -2953,33 +3320,6 @@ vim.api.nvim_create_autocmd('QuitPre', {
 })
 
 ---------------------------------------------------------------------------
--- 8b. Git overview (Cmd+Shift+G): pick a repo under the start folder, then
---     browse its changed files with a diff preview. Read-only.
----------------------------------------------------------------------------
-local git_readonly = { ['right'] = false, ['left'] = false, ['ctrl-x'] = false } -- no stage/unstage/reset
-
-local function git_overview()
-  local fzf, root = require('fzf-lua'), vim.fn.getcwd()
-  fzf.fzf_exec(
-    [[find . -maxdepth 4 \( -name node_modules -o -name .terraform -o -name .venv \) -prune -o -name .git -print -prune | sort]],
-    {
-      prompt = 'Repo> ',
-      cwd = root,
-      fn_transform = function(line) -- "./infra/.git" -> "infra"
-        local dir = line:gsub('^%./', ''):gsub('/?%.git$', '')
-        return dir == '' and '.' or dir
-      end,
-      actions = {
-        ['default'] = function(sel)
-          if not sel[1] then return end
-          fzf.git_status({ cwd = vim.fs.joinpath(root, sel[1]), actions = git_readonly })
-        end,
-      },
-    }
-  )
-end
-
----------------------------------------------------------------------------
 -- 8c. Recent projects: `nvim <dir>` opens the dir as a workspace (it becomes
 --     the cwd, the tree roots there, the dir is remembered); a bare `nvim`
 --     starts on the home page (7a), which lists the recent dirs; Cmd+R and
@@ -3018,7 +3358,6 @@ map('n', '<leader>b', sidebar_toggle, { desc = 'Toggle sidebar' })
 -- (see "Diffview: two tabs") -- a file opened in a diff pane would tear the
 -- review apart.
 dmap('n', 'S-e', in_editor(function() require('nvim-tree.api').tree.open({ find_file = true }) end), 'Focus file tree')
-dmap('n', 'S-g', in_editor(git_overview), 'Git overview (pick repo)')
 dmap('n', 'p', in_editor(fzf.files), 'Find file')
 dmap('n', 'r', in_editor(recent.pick), 'Recent projects')
 dmap('n', 'S-p', fzf.commands, 'Command palette')
@@ -3065,6 +3404,7 @@ map('n', '<leader>gd', function() dv_open('DiffviewFiles', 'DiffviewOpen') end,
   { desc = 'Diff all changes (side by side)' })
 map('n', '<leader>gf', function() dv_open('DiffviewFileHistory', 'DiffviewFileHistory %') end,
   { desc = 'History of current file' })
+map('n', '<leader>gr', repo_picker, { desc = 'Repos: pick one, review it' })
 
 ---------------------------------------------------------------------------
 -- 10. Leader menu and settings menu: panels at the bottom of the screen.
@@ -3239,7 +3579,8 @@ do
   end
 
   -- Settings menu: a key per setting flips it; stays open until Esc / q.
-  local SET_KEYS = { format_on_save = 'f', relative_numbers = 'r', statusline_percent = 'p', diff_list_flat = 'l' }
+  local SET_KEYS = { format_on_save = 'f', relative_numbers = 'r', statusline_percent = 'p', diff_list_flat = 'l',
+    tree_repo_branches = 'b', repos_show_clean = 'c' }
   function _G.DevopsSettingsMenu()
     while true do
       local items, by_key = {}, {}

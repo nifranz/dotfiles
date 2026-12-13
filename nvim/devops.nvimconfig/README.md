@@ -26,7 +26,7 @@ nvim          # first start: confirm installing plugins; parsers then compile in
 `tree-sitter-cli` and a C compiler (Xcode CLT) are needed because the parsers are compiled locally.
 Servers that aren't installed are just skipped, so you can drop any you don't need from `:NeoCodeInstall` (the old name `:DevopsInstall` still works).
 
-**Bars.** The top bar lists your open files as flat tabs, the current one in blue (herdr style); while the file tree or a panel has focus it keeps marking the file you were in. Each tab has a `×` to close it (`●` while it has unsaved changes — clicking it then tells you to save first). Too many tabs scroll around the current one (`‹ ›`). On the right, `Editor` and `Diff` switch between the editor and the review. The bar's rule sits below it, in a row of its own (blue, yellow in the Diff tab), with room before the windows' first lines. The Diff tab's accent is yellow, the colour of the tree's modified `M` (the editor's is blue), and it has its own tabs: every change you open in the review gets one — `name`, `name (staged)`, `name (conflict)`, or `name @abc1234` in a file history. Like VS Code's preview tab, a change opened in passing (`Tab` in the file list) replaces the previous passing one and shows in italics; it stays once you go into the diff (`Enter`, a click into a pane) or click its tab. `Cmd+1..9` pick these tabs while you're in the review, `×` removes one; after the last one the review stays open with a home page over the panes and the file list active (`q` closes the review). Opening a change never adds a tab to the editor: only files you open in the editor show there. The bottom bar is one tmux-style status line for all windows, blocks with angled edges: mode, git branch (the project folder outside git) with `+added ~changed -removed` lines, the file, diagnostics, filetype, and `line:char` in the mode colour (the percentage through the file is a setting). The branch shows at most 20 characters; when branch and file path don't both fit, the branch shrinks first (down to 10), then the path is shortened from the left so the file name stays.
+**Bars.** The top bar lists your open files as flat tabs, the current one in blue (herdr style); while the file tree or a panel has focus it keeps marking the file you were in. Each tab has a `×` to close it (`●` while it has unsaved changes — clicking it then tells you to save first). Too many tabs scroll around the current one (`‹ ›`). On the right, `Editor` and `Diff` switch between the editor and the review. The bar's rule sits below it, in a row of its own (blue, yellow in the Diff tab), with room before the windows' first lines. The Diff tab's accent is yellow, the colour of the tree's modified `M` (the editor's is blue), and it has its own tabs: every change you open in the review gets one — `name`, `name (staged)`, `name (conflict)`, or `name @abc1234` in a file history. Like VS Code's preview tab, a change opened in passing (`Tab` in the file list) replaces the previous passing one and shows in italics; it stays once you go into the diff (`Enter`, a click into a pane) or click its tab. `Cmd+1..9` pick these tabs while you're in the review, `×` removes one; after the last one the review stays open with a home page over the panes and the file list active (`q` closes the review). Opening a change never adds a tab to the editor: only files you open in the editor show there. The bottom bar is one tmux-style status line for all windows, blocks with angled edges: mode, git branch (after the repo's name when the folder holds several repos; the project folder outside git) with `+added ~changed -removed` lines, the file, diagnostics, filetype, and `line:char` in the mode colour (the percentage through the file is a setting). The branch shows at most 20 characters; when branch and file path don't both fit, the branch shrinks first (down to 10), then the path is shortened from the left so the file name stays.
 
 **Home page.** A bare `nvim` starts on a home page, and the editor comes back to it whenever no file is open (after closing the last tab): the name in block letters, the project and branch, Neovim version, plugins and startup time, your recent projects (`1`–`5` on the page open one) and the keys to get going. The file tree stays and works as usual; opening a file replaces the page. The Diff tab has the same page (in yellow, with the number of changes) while no change is open.
 
@@ -34,7 +34,7 @@ A file saved for the first time (`:w name`) shows up in the tree right away.
 
 **Closing things.** A file tab: its `×`, or `Cmd+W` for the current one. The review: `q` or `Cmd+W` inside it. A split: `Ctrl-w c`. Neovim: `:q` from anywhere.
 
-**Space menu and settings.** `Space` opens a panel at the bottom listing what can follow — groups like Git and Hunks lead to their own list, the diff view adds its own keys. Typed quickly, combinations run straight through; a key that leads nowhere just closes the panel and never reaches your file. `Esc` closes, `Backspace` goes up a level. `Space ,` (or `:Settings`) opens the settings: format on save, relative line numbers, the status-line percentage, the diff view's file list as folders or flat (path muted after the name) — a key flips one, choices are remembered across restarts (`:FormatToggle` and `Space ln` change and remember them too).
+**Space menu and settings.** `Space` opens a panel at the bottom listing what can follow — groups like Git and Hunks lead to their own list, the diff view adds its own keys. Typed quickly, combinations run straight through; a key that leads nowhere just closes the panel and never reaches your file. `Esc` closes, `Backspace` goes up a level. `Space ,` (or `:Settings`) opens the settings: format on save, relative line numbers, the status-line percentage, the diff view's file list as folders or flat (path muted after the name), branch labels on repo folders in the tree, repos without changes in the review's Repositories section — a key flips one, choices are remembered across restarts (`:FormatToggle` and `Space ln` change and remember them too).
 
 File icons come from `mini.icons`: Nerd Font glyphs coloured from the Catppuccin palette, close to VS Code's Catppuccin icon theme. It stands in for `nvim-web-devicons`, so the tree, the diff view and the pickers use it. Coming from an older version of this config, `:lua vim.pack.del({ 'nvim-web-devicons' })` removes the old icon plugin.
 
@@ -52,7 +52,7 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | Cmd+1…9 | Go to buffer N (numbers shown in the top bar; click a tab to switch, `+` for a new buffer) |
 | Cmd+W / Cmd+S | Close buffer / save |
 | Cmd+B / `<Space>b` | Sidebar: opens + focuses the file tree; closes it only when focus is already there (in a diff view the same rule applies to its file list) |
-| Cmd+Shift+E / Cmd+Shift+G | Focus file tree / git changes |
+| Cmd+Shift+E | Focus file tree |
 | Cmd+P | Find file |
 | Cmd+R | Recent projects picker (a bare `nvim` starts on the home page, which lists them: `1`–`5` open one) |
 | Cmd+Shift+F | Search in files (ripgrep) |
@@ -70,11 +70,15 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | `<Space>ln` / `:Ln` | Toggle line numbers in all windows — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute; remembered |
 | `<Space>hp` `hs` `hr` `hd` | Preview / stage / reset hunk, diff file vs HEAD |
 | `<Space>gd` / `<Space>gf` | Diff all changes side by side / commit history of the current file (Diffview) — one view per repo; `q` closes it all. From a changed file, `gd` opens on that file's working-tree pane at the line you were on |
+| `<Space>gr` | Pick one of the folder's repos (branch, number of changes) and review it |
 
 Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d` `[d` next/previous diagnostic.
 
-**Git changes panel** (lists every repo under the folder you started `nvim` in, up to 4 levels deep):
-`Enter` open with side-by-side diff vs HEAD, `o` open only, `s` stage, `u` unstage, `r` refresh, `q` close.
+**Several repos.** Open a folder that holds several repos (`~/work` with `infra/`, `apps/prod/`, …): NeoCode finds the folder's own repo and every repo up to 4 levels below it (skipping `node_modules`, `.terraform`, …), each with its branch, ahead/behind (`↑2 ↓1`) and number of changes, refreshed in the background (on focus, after a write). They show up:
+- **in the review** — still one `Diff` tab: the file list starts with a *Repositories* section (this review's repo marked `›`, branch muted, changes at the edge); `Enter` on a repo, `]r` / `[r` (next / previous repo with changes) or `<Space>gr` switch to that repo's review, and each repo keeps its place while you're elsewhere. The review's tabs span repos, so a feature's changes across repos line up side by side; the same file name from two repos names its repo (`values.yaml · infra`), and picking a tab switches to its repo. `<Space>gd` without a file opens the first repo with changes; `q` closes the whole Diff tab, every repo's review with it. Repos without changes are listed muted, or left out (setting *Review: list repos without changes*);
+- **in the file tree** — a repo's folder shows its branch, muted (setting *File tree: branch next to repo folders*);
+- **on the home page** — a table of the repos with branch and changes;
+- **in the status line** — the repo's name before the branch (`infra  feat/x`).
 
 **Diff view** (Diffview, `<Space>gd`/`<Space>gf`): the review has its own tab next to your
 editor; the top bar shows both on the right as `Editor` and `Diff` (`History` while it shows a
@@ -92,7 +96,7 @@ dimmed in the diff view). Changed characters carry a per-side background tint �
 HEAD and INDEX panes are forced non-writable (upstream lets `:w` on the index pane re-stage
 the file), while the worktree side of an unstaged file stays editable because it is the live
 file. Nothing that opens a file runs inside the review (it would replace a diff pane's file and
-tear the review apart): the pickers (`Cmd+E/P/R/T`, `Cmd+Shift+E/F/G/M`) switch to the editor
+tear the review apart): the pickers (`Cmd+E/P/R/T`, `Cmd+Shift+E/F/M`) switch to the editor
 tab and do their work there, the review stays open in its tab (`Cmd+1..9` pick the review's own
 tabs while you're in it). `F12` in the working-tree pane jumps to the definition in the editor tab, from the same spot. `Cmd+B` toggles the view's
 own file-list panel — hidden → shown + focused, focused → hidden, exactly like the tree
