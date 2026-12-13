@@ -827,6 +827,25 @@ do
       package.loaded['diffview.scene.views.diff.render'] = dv_make_renderer(c, h, u)
     end
   end
+  -- the rows are laid out for the panel's width: draw them again when it
+  -- changes (dragging the divider, :vertical resize, a terminal resize), so
+  -- names get more / less room and the counts + letter stay at the edge
+  vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized' }, {
+    callback = function(args)
+      local resized = {}
+      for _, w in ipairs(args.event == 'WinResized' and (vim.v.event.windows or {}) or {}) do
+        resized[w] = true
+      end
+      local ok_lib, lib = pcall(require, 'diffview.lib')
+      for _, v in ipairs(ok_lib and lib.views or {}) do
+        local p = v.panel
+        if p and p.winid and vim.api.nvim_win_is_valid(p.winid)
+          and (args.event == 'VimResized' or resized[p.winid]) then
+          pcall(function() p:render(); p:redraw() end)
+        end
+      end
+    end,
+  })
   local ok_win, win_mod = pcall(require, 'diffview.scene.window')
   if ok_win and win_mod.Window and win_mod.Window.apply_file_winopts then
     local orig_afw = win_mod.Window.apply_file_winopts
