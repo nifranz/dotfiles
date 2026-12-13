@@ -1146,6 +1146,165 @@ vim.api.nvim_create_autocmd('TabEnter', {
   end,
 })
 
+---------------------------------------------------------------------------
+-- The Diff tab's own tabs. Every change opened in the review becomes a tab
+-- in the Diff tab's bar (VS Code's diff editors): "name", "name (staged)",
+-- "name (conflict)", or "name @abc1234" in a file history. Like VS Code's
+-- preview tab, a change opened in passing (Tab in the file list) replaces
+-- the previous passing one, shown in italics; it stays once you go into the
+-- diff (Enter, a click into a pane, <Space>gd from the file) or click its tab.
+-- Cmd+1..9 pick these tabs while you're in the review, × removes one (the
+-- last one closes the review).
+-- The review also stops putting files into the editor's tab list: diffview
+-- opens the working-tree side as the real file buffer and lists it; files
+-- you never opened in the editor are unlisted again right after.
+---------------------------------------------------------------------------
+local DvTabs = setmetatable({}, { __mode = 'k' }) -- [view] = { list = { {key,label,file,kept} } }
+
+local function dv_entry_key(f)
+  if f.commit and f.commit.hash then return f.commit.hash .. ':' .. f.path end
+  return (f.kind or '') .. ':' .. f.path
+end
+
+local function dv_entry_label(f)
+  local name = vim.fn.fnamemodify(f.path, ':t')
+  if f.commit and f.commit.hash then return name .. ' @' .. f.commit.hash:sub(1, 7) end
+  if f.kind == 'staged' then return name .. ' (staged)' end
+  if f.kind == 'conflicting' then return name .. ' (conflict)' end
+  return name
+end
+
+local function dv_tabs(view)
+  local t = DvTabs[view]
+  if not t then t = { list = {} }; DvTabs[view] = t end
+  return t
+end
+
+-- files the user opened in the editor (a normal window in the editor tab)
+vim.api.nvim_create_autocmd('BufEnter', {
+  callback = function(args)
+    local b = args.buf
+    if vim.bo[b].buftype ~= '' or vim.api.nvim_buf_get_name(b) == '' then return end
+    if vim.api.nvim_win_get_config(0).relative ~= '' or dv_is_diff_tab() then return end
+    vim.b[b].devops_editor = true
+    if not vim.bo[b].buflisted then vim.bo[b].buflisted = true end
+  end,
+})
+
+local function dv_unlist_review_bufs(view)
+  for _, w in ipairs((view.cur_layout and view.cur_layout.windows) or {}) do
+    if vim.api.nvim_win_is_valid(w.id) then
+      local b = vim.api.nvim_win_get_buf(w.id)
+      if vim.bo[b].buftype == '' and not vim.b[b].devops_editor then vim.bo[b].buflisted = false end
+    end
+  end
+  vim.cmd.redrawtabline()
+end
+
+local function dv_add_tab(view, f)
+  if not (f and f.path) then return end
+  local t, key = dv_tabs(view), dv_entry_key(f)
+  for _, e in ipairs(t.list) do
+    if e.key == key then e.file = f return end
+  end
+  local at = #t.list + 1
+  for i, e in ipairs(t.list) do -- the passing (preview) tab makes room
+    if not e.kept then table.remove(t.list, i) at = i break end
+  end
+  table.insert(t.list, at, { key = key, label = dv_entry_label(f), file = f, kept = false })
+end
+
+---The tab of the change shown right now, kept: going into the diff means
+---it isn't just passing by.
+local function dv_keep_current(view)
+  local t = DvTabs[view]
+  if not (t and view.cur_entry) then return end
+  local key = dv_entry_key(view.cur_entry)
+  for _, e in ipairs(t.list) do if e.key == key then e.kept = true end end
+end
+
+local function dv_focus_in_pane(view)
+  local cur = vim.api.nvim_get_current_win()
+  for _, w in ipairs((view.cur_layout and view.cur_layout.windows) or {}) do
+    if w.id == cur then return true end
+  end
+  return false
+end
+
+local function dv_track(view)
+  if not (view and view.emitter) or dv_tabs(view).hooked then return end
+  dv_tabs(view).hooked = true
+  if view.cur_entry then dv_add_tab(view, view.cur_entry) end
+  view.emitter:on('file_open_post', function(_, f)
+    pcall(dv_add_tab, view, f)
+    -- after the open finished: opened into the diff (Enter, <Space>gd from
+    -- the file) keeps the tab, opened from the list (Tab) stays passing
+    vim.schedule(function()
+      if dv_focus_in_pane(view) then pcall(dv_keep_current, view) end
+      pcall(dv_unlist_review_bufs, view)
+    end)
+  end)
+end
+
+vim.api.nvim_create_autocmd('User', {
+  pattern = 'DiffviewViewOpened',
+  callback = function()
+    local lib = dv_lib()
+    pcall(dv_track, lib and lib.get_current_view())
+  end,
+})
+
+-- clicking / moving into a diff pane later keeps the shown change's tab too
+vim.api.nvim_create_autocmd('WinEnter', {
+  callback = function()
+    local view = dv_current()
+    if view and dv_focus_in_pane(view) then
+      pcall(dv_keep_current, view)
+      vim.cmd.redrawtabline()
+    end
+  end,
+})
+
+---Open tab `i` of the review in this tab page.
+local function dv_tab_select(i)
+  local view = dv_current()
+  local t = view and DvTabs[view]
+  local e = t and t.list[i]
+  if not e then return end
+  e.kept = true
+  if dv_kind(view) == 'DiffviewFiles' then
+    -- the file list is rebuilt on refresh: find the change by path and kind
+    local hit
+    for _, f in view.files:iter() do
+      if dv_entry_key(f) == e.key then hit = f end
+    end
+    if not hit then
+      table.remove(t.list, i)
+      vim.cmd.redrawtabline()
+      return vim.notify(e.label .. ' has no changes any more', vim.log.levels.INFO)
+    end
+    view:set_file(hit, true, true)
+  else
+    view:set_file(e.file, true)
+  end
+end
+
+---Remove tab `i`; the one shown moves to a neighbour, the last closes the review.
+local function dv_tab_close(i)
+  local view = dv_current()
+  local t = view and DvTabs[view]
+  local e = t and t.list[i]
+  if not e then return end
+  local shown = view.cur_entry and dv_entry_key(view.cur_entry) == e.key
+  table.remove(t.list, i)
+  if #t.list == 0 then return vim.cmd.DiffviewClose() end
+  if shown then dv_tab_select(math.min(i, #t.list)) end
+  vim.cmd.redrawtabline()
+end
+
+function _G.DevopsDiffTabClick(i) dv_tab_select(i) end
+function _G.DevopsDiffTabClose(i) dv_tab_close(i) end
+
 ---Wrap an action that opens files so it runs in the editor tab: inside a
 ---diff view it first switches there.
 local function in_editor(fn)
@@ -1630,6 +1789,9 @@ local function bar_hl_apply()
   set('DevopsTab', { bg = p.mantle, fg = p.overlay1 })
   set('DevopsTabMod', { bg = p.mantle, fg = p.peach })
   set('DevopsTabSel', { bg = p.blue, fg = p.crust, bold = true })
+  -- a change opened in passing in the review (VS Code's preview tab)
+  set('DevopsTabPreview', { bg = p.mantle, fg = p.overlay1, italic = true })
+  set('DevopsTabSelPreview', { bg = p.blue, fg = p.crust, bold = true, italic = true })
   set('DevopsTabMore', { bg = p.crust, fg = p.blue })
 end
 bar_hl_apply()
@@ -1651,23 +1813,37 @@ function _G.BufTabline()
   if not vim.bo[cur].buflisted then cur = last_buf end
   local in_diff = dv_is_diff_tab()
   local tabs, sel = {}, 1
-  for i, b in ipairs(in_diff and {} or listed_bufs()) do
-    local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
-    if name == '' then name = '[No Name]' end
-    local text = (i <= 9 and (i .. ' ') or '') .. name
-    local mod = vim.bo[b].modified
+  ---One tab: `id` goes to the click / close handlers (a buffer number in
+  ---the editor, a position in the review); `preview` draws it in italics.
+  local function add_tab(i, label, is_cur, id, click, close, mod, preview)
+    local text = (i <= 9 and (i .. ' ') or '') .. label
     local w = vim.fn.strdisplaywidth(text) + 2 -- 2: ' ×' / ' ●'
     local pad = math.max(TAB_MIN - w, 2)
     local l, r = math.floor(pad / 2), pad - math.floor(pad / 2)
-    local hl = b == cur and 'DevopsTabSel' or 'DevopsTab'
-    local btn = mod and ((b == cur and '' or '%#DevopsTabMod#') .. '●%#' .. hl .. '#') or '×'
+    local hl = (is_cur and 'DevopsTabSel' or 'DevopsTab') .. (preview and 'Preview' or '')
+    local btn = mod and ((is_cur and '' or '%#DevopsTabMod#') .. '●%#' .. hl .. '#') or '×'
     tabs[#tabs + 1] = {
       w = w + pad,
-      s = '%#' .. hl .. '#%' .. b .. '@v:lua.BufTablineClick@' .. (' '):rep(l)
-        .. text:gsub('%%', '%%%%') .. ' %X%' .. b .. '@v:lua.BufTablineClose@' .. btn
+      s = '%#' .. hl .. '#%' .. id .. '@v:lua.' .. click .. '@' .. (' '):rep(l)
+        .. text:gsub('%%', '%%%%') .. ' %X%' .. id .. '@v:lua.' .. close .. '@' .. btn
         .. '%X' .. (' '):rep(r),
     }
-    if b == cur then sel = #tabs end
+    if is_cur then sel = #tabs end
+  end
+  if in_diff then
+    -- the review's own tabs: the changes opened in it
+    local view = dv_current()
+    local list = (view and DvTabs[view] and DvTabs[view].list) or {}
+    local shown = view and view.cur_entry and dv_entry_key(view.cur_entry)
+    for i, e in ipairs(list) do
+      add_tab(i, e.label, e.key == shown, i, 'DevopsDiffTabClick', 'DevopsDiffTabClose', false, not e.kept)
+    end
+  else
+    for i, b in ipairs(listed_bufs()) do
+      local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
+      if name == '' then name = '[No Name]' end
+      add_tab(i, name, b == cur, b, 'BufTablineClick', 'BufTablineClose', vim.bo[b].modified, false)
+    end
   end
 
   -- tab pages on the right, named by what they hold, only while there is more
@@ -1713,13 +1889,13 @@ function _G.BufTabline()
   end
   if #tabs <= 1 or (lo == 1 and hi == #tabs) then lo, hi = 1, #tabs end
 
-  if in_diff then return '%#DevopsTabFill#%=' .. pages end -- file tabs belong to the editor
   local parts = {}
   for j = lo, hi do parts[#parts + 1] = tabs[j].s end
   return (lo > 1 and '%#DevopsTabMore# ‹' or '')
     .. table.concat(parts, '%#DevopsTabFill# ')
     .. (hi < #tabs and '%#DevopsTabMore#› ' or '')
-    .. '%#DevopsTabFill# %0@v:lua.BufTablineNew@+%X %#DevopsTabFill#%=' .. pages
+    .. (in_diff and '%#DevopsTabFill#' or '%#DevopsTabFill# %0@v:lua.BufTablineNew@+%X %#DevopsTabFill#')
+    .. '%=' .. pages
 end
 
 vim.o.showtabline = 2
@@ -1744,7 +1920,11 @@ local function show_buf(b)
   vim.cmd.buffer(b)
 end
 
-local function goto_buf(i) show_buf(listed_bufs()[i]) end
+-- Cmd+1..9: the editor's file tabs, or inside the review its own tabs
+local function goto_buf(i)
+  if dv_current() then return dv_tab_select(i) end
+  show_buf(listed_bufs()[i])
+end
 
 -- a click on a buffer-line tab
 function _G.BufTablineClick(bufnr) show_buf(bufnr) end
