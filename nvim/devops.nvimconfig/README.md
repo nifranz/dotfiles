@@ -26,7 +26,7 @@ Servers that aren't installed are just skipped, so you can drop any you don't ne
 
 **Bars.** The top bar lists your open files as flat tabs, the current one in blue (herdr style); while the file tree or a panel has focus it keeps marking the file you were in. Each tab has a `×` to close it (`●` while it has unsaved changes — clicking it then tells you to save first). Too many tabs scroll around the current one (`‹ ›`). On the right, `Editor` and `Diff` switch between the editor and the review. The bar's rule sits below it, in a row of its own (blue, yellow in the Diff tab), with room before the windows' first lines. The Diff tab's accent is yellow, the colour of the tree's modified `M` (the editor's is blue), and it has its own tabs: every change you open in the review gets one — `name`, `name (staged)`, `name (conflict)`, or `name @abc1234` in a file history. Like VS Code's preview tab, a change opened in passing (`Tab` in the file list) replaces the previous passing one and shows in italics; it stays once you go into the diff (`Enter`, a click into a pane) or click its tab. `Cmd+1..9` pick these tabs while you're in the review, `×` removes one; after the last one the review stays open with a home page over the panes and the file list active (`q` closes the review). Opening a change never adds a tab to the editor: only files you open in the editor show there. The bottom bar is one tmux-style status line for all windows, blocks with angled edges: mode, git branch (the project folder outside git) with `+added ~changed -removed` lines, the file, diagnostics, filetype, and `line:char` in the mode colour (the percentage through the file is a setting). The branch shows at most 20 characters; when branch and file path don't both fit, the branch shrinks first (down to 10), then the path is shortened from the left so the file name stays.
 
-**Home page.** With no file open — after closing the last tab, or when Neovim starts without a file — the editor shows a home page instead of an empty buffer: the name in block letters, the project and branch, Neovim version, plugins and startup time, and the keys to get going. The file tree stays and works as usual; opening a file replaces the page. The Diff tab has the same page (in yellow, with the number of changes) while no change is open.
+**Home page.** A bare `nvim` starts on a home page, and the editor comes back to it whenever no file is open (after closing the last tab): the name in block letters, the project and branch, Neovim version, plugins and startup time, your recent projects (`1`–`5` on the page open one) and the keys to get going. The file tree stays and works as usual; opening a file replaces the page. The Diff tab has the same page (in yellow, with the number of changes) while no change is open.
 
 A file saved for the first time (`:w name`) shows up in the tree right away.
 
@@ -52,7 +52,7 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | Cmd+B / `<Space>b` | Sidebar: opens + focuses the file tree; closes it only when focus is already there (in a diff view `<Space>b` is diffview's own file-panel toggle) |
 | Cmd+Shift+E / Cmd+Shift+G | Focus file tree / git changes |
 | Cmd+P | Find file |
-| Cmd+R | Recent projects (a bare `nvim` opens the same picker) |
+| Cmd+R | Recent projects picker (a bare `nvim` starts on the home page, which lists them: `1`–`5` open one) |
 | Cmd+Shift+F | Search in files (ripgrep) |
 | Cmd+Shift+P | Command palette |
 | Cmd+E | Open buffers |
@@ -105,7 +105,7 @@ own file-list panel — hidden → shown + focused, focused → hidden, exactly 
 
 - `nvim .` / `nvim ~/infra` — opens the dir as a workspace: it becomes the cwd (so Cmd+P,
   search and the git overview all target it), nvim-tree roots there, and the dir is remembered.
-- Bare `nvim` — picker over the recent dirs, with the start dir pinned as a special top entry
+- Bare `nvim` — the home page, listing the recent dirs (`1`–`5` open one); `Cmd+R` / `:Recent` is the full picker with the start dir pinned as a special top entry
   marked `(current)`. Esc keeps you in an empty buffer.
 - `:Recent` / `Cmd+R` — same picker any time; picking a dir switches the workspace.
 - Opening a plain file remembers its project (nearest ancestor with `.git`).

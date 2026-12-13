@@ -2313,6 +2313,26 @@ local function home_content(kind, width, view)
     line({ home_info(), 'DevopsHomeMuted' })
   end
   line()
+  -- the recent projects (lua/recent.lua), numbered: 1..5 on the page open one
+  local projects = {}
+  if not diff then
+    local ok, recent = pcall(require, 'recent')
+    for _, it in ipairs(ok and recent.entries() or {}) do
+      if not it.current and #projects < 5 then projects[#projects + 1] = it.path end
+    end
+    if #projects > 0 then
+      local labels, pw = {}, 0
+      for i, p in ipairs(projects) do
+        labels[i] = vim.fn.fnamemodify(p, ':~')
+        pw = math.max(pw, vim.fn.strdisplaywidth(labels[i]))
+      end
+      line({ 'Recent projects', 'DevopsHomeText' })
+      for i, l in ipairs(labels) do
+        line({ tostring(i), 'DevopsHomeKey' }, { '   ' .. l .. (' '):rep(pw - vim.fn.strdisplaywidth(l)), 'DevopsHomeMuted' })
+      end
+      line()
+    end
+  end
   local keys = diff and {
     { 'Enter', 'Open the change' },
     { 'Tab', 'Next change in the list' },
@@ -2336,12 +2356,21 @@ local function home_content(kind, width, view)
     line({ (' '):rep(kw - vim.fn.strdisplaywidth(k[1])) .. k[1], 'DevopsHomeKey' .. accent },
       { '   ' .. k[2] .. (' '):rep(dw - vim.fn.strdisplaywidth(k[2])), 'DevopsHomeMuted' })
   end
-  return block
+  return block, projects
 end
 
 ---Fill `buf` with the page, centred for a `width` x `height` area.
 local function home_fill(buf, kind, width, height, view)
-  local block = home_content(kind, width, view)
+  local block, projects = home_content(kind, width, view)
+  -- 1..9 on the page open the listed recent project (cd, tree rooted there)
+  for i = 1, 9 do
+    pcall(vim.keymap.del, 'n', tostring(i), { buffer = buf })
+    if projects and projects[i] then
+      local path = projects[i]
+      vim.keymap.set('n', tostring(i), function() require('recent').open(path) end,
+        { buffer = buf, nowait = true, desc = 'Open recent project ' .. i })
+    end
+  end
   local lines, marks = {}, {}
   local top = math.max(math.floor((height - #block) / 2), 0)
   for _ = 1, top do lines[#lines + 1] = '' end
@@ -2428,8 +2457,8 @@ vim.api.nvim_create_autocmd('User', {
   end,
 })
 
--- keep pages centred when windows change size
-vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized' }, {
+-- keep pages centred when windows change size, current when the project does
+vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized', 'DirChanged' }, {
   callback = function()
     for _, w in ipairs(vim.api.nvim_list_wins()) do
       local b = vim.api.nvim_win_get_buf(w)
@@ -2798,7 +2827,8 @@ end
 ---------------------------------------------------------------------------
 -- 8c. Recent projects: `nvim <dir>` opens the dir as a workspace (it becomes
 --     the cwd, the tree roots there, the dir is remembered); a bare `nvim`
---     shows a picker of recent dirs with the start dir pinned on top.
+--     starts on the home page (7a), which lists the recent dirs; Cmd+R and
+--     :Recent are the full picker with the start dir pinned on top.
 --     Logic lives in lua/recent.lua.
 ---------------------------------------------------------------------------
 local recent = require('recent')
