@@ -573,8 +573,9 @@ do
   -- Divergence 7: the file list's rows, VS Code style. diffview starts each
   -- row with the status letter (M, A, D, ?, …) plus a fixed indent; here the
   -- letter -- after the +added -removed counts -- sits at the right edge and
-  -- the row starts with the folder indent only (2 per level, a file's icon
-  -- under its folder's icon), leaving the width to the file name. In the
+  -- the row is indented exactly like nvim-tree's (2 per level: a folder's
+  -- arrow at 2*depth, a file's icon at 2*depth + 2), so both side panels
+  -- line up, leaving the rest of the width to the file name. In the
   -- flat list (setting "Diff file list: flat") the folder path follows the
   -- name, muted. Too long: the path is cut first (from its start), then the
   -- name. diffview's renderer is one module the panel requires on each
@@ -653,7 +654,9 @@ do
       end
       right[#right + 1] = { file.status, hl.get_git_hl(file.status) }
       local icon, icon_hl = hl.get_file_icon(file.basename, file.extension)
-      local lead = { { (' '):rep((depth or 0) * 2) } }
+      -- nvim-tree's layout: a file's icon 2 past its depth's arrow column,
+      -- in line with the icons of folders at the same level
+      local lead = { { (' '):rep(depth and depth * 2 + 2 or 0) } }
       if icon and icon ~= '' then lead[#lead + 1] = { icon, icon_hl } end
       row(comp, width, lead, file.basename,
         file.active and 'DiffviewFilePanelSelected' or 'DiffviewFilePanelFileName',
@@ -1073,7 +1076,7 @@ local function panel_winopts(buf)
     vim.api.nvim_win_call(w, function() vim.opt_local.fillchars:append({ eob = ' ' }) end)
     if CARETLESS[vim.bo[buf].filetype] then
       vim.wo[w].cursorline = true
-      vim.wo[w].signcolumn = 'no' -- no signs in a file list: the 2 columns go to the names
+      vim.wo[w].signcolumn = 'yes' -- the same 2-column gutter as nvim-tree, so both lists line up
       local wh = vim.wo[w].winhighlight
       if not wh:find('CursorLine:', 1, true) then
         vim.wo[w].winhighlight = (wh == '' and '' or wh .. ',') .. 'CursorLine:DevopsListCursorLine'

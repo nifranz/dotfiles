@@ -77,7 +77,7 @@ startup but stays empty until you first enter it: only then does Diffview load a
 review in its place, so it costs nothing at startup. Closing the review (`q`) leaves the empty
 `Diff` tab again. At most one view per repo — from the editor the key
 opens or focuses it, inside it the same key takes you back to the editor, and asking for the
-other kind (history vs working diff) replaces it instead of spawning more tabs. The file list is laid out like VS Code's: each row is the folder indent, icon and file name, with the `+added -removed` counts and the status letter (`M`, `A`, `D`, `?` …) at the right edge; it has no caret or empty gutter, and like the tree no `~` below its last entry. The panel lists Staged changes above Changes,
+other kind (history vs working diff) replaces it instead of spawning more tabs. The file list is laid out like VS Code's: indented exactly like the file tree (both side panels line up), icon and file name, with the `+added -removed` counts and the status letter (`M`, `A`, `D`, `?` …) at the right edge; like the tree it has no caret and no `~` below its last entry. The panel lists Staged changes above Changes,
 and navigation follows that order — `j`/`k`, the arrow keys and `<Tab>` all move staged-first,
 so crossing the section border goes the way the list reads. Files are always shown in full —
 unchanged regions are never folded. Where a line exists on only one side, Neovim's
