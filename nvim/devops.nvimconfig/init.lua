@@ -1,5 +1,6 @@
 -- ~/.config/nvim/init.lua
--- Minimal DevOps Neovim config for Neovim 0.12+ (uses the built-in vim.pack).
+-- NeoCode: a minimal DevOps Neovim config for Neovim 0.12+ (uses the built-in
+-- vim.pack).
 -- Main shortcuts are Cmd (<D-…>) keys forwarded by Ghostty; Space opens a menu
 -- of the rest (section 10).
 
@@ -222,7 +223,7 @@ vim.api.nvim_create_autocmd('FileType', {
 ---------------------------------------------------------------------------
 -- 5. LSP: validation, completion, hover docs, go-to-definition, formatting
 ---------------------------------------------------------------------------
--- Mason's bin dir goes on PATH directly; the plugin itself only loads for :Mason / :DevopsInstall.
+-- Mason's bin dir goes on PATH directly; the plugin itself only loads for :Mason / :NeoCodeInstall.
 vim.env.PATH = vim.fn.stdpath('data') .. '/mason/bin:' .. vim.env.PATH
 local mason_loaded = false
 local function load_mason()
@@ -253,12 +254,15 @@ local servers = {
   lua_ls = 'lua-language-server', -- for editing this config
 }
 
-vim.api.nvim_create_user_command('DevopsInstall', function()
+local function install_servers()
   load_mason()
   vim.cmd('MasonInstall yaml-language-server json-lsp taplo basedpyright ruff terraform-ls tflint '
     .. 'helm-ls ansible-language-server gitlab-ci-ls dockerfile-language-server '
     .. 'docker-compose-language-service bash-language-server shellcheck marksman lua-language-server')
-end, { desc = 'Install all language servers via Mason' })
+end
+vim.api.nvim_create_user_command('NeoCodeInstall', install_servers, { desc = 'Install all language servers via Mason' })
+-- the name before NeoCode, kept so old notes and habits still work
+vim.api.nvim_create_user_command('DevopsInstall', install_servers, { desc = 'Same as :NeoCodeInstall' })
 
 -- The SchemaStore catalog is big, so it's only loaded when the JSON/YAML server starts.
 vim.lsp.config('jsonls', {
@@ -2395,19 +2399,18 @@ function _G.BufTablineClick(bufnr) show_buf(bufnr) end
 ---------------------------------------------------------------------------
 local HOME_NS = vim.api.nvim_create_namespace('devops-home')
 
--- "devops" in the ANSI Shadow figlet style, letter by letter
+-- "NEOCODE" in the ANSI Shadow figlet style, letter by letter
 local HOME_LETTERS = {
-  d = { '██████╗ ', '██╔══██╗', '██║  ██║', '██║  ██║', '██████╔╝', '╚═════╝ ' },
+  n = { '███╗   ██╗', '████╗  ██║', '██╔██╗ ██║', '██║╚██╗██║', '██║ ╚████║', '╚═╝  ╚═══╝' },
   e = { '███████╗', '██╔════╝', '█████╗  ', '██╔══╝  ', '███████╗', '╚══════╝' },
-  v = { '██╗   ██╗', '██║   ██║', '██║   ██║', '╚██╗ ██╔╝', ' ╚████╔╝ ', '  ╚═══╝  ' },
   o = { ' ██████╗ ', '██╔═══██╗', '██║   ██║', '██║   ██║', '╚██████╔╝', ' ╚═════╝ ' },
-  p = { '██████╗ ', '██╔══██╗', '██████╔╝', '██╔═══╝ ', '██║     ', '╚═╝     ' },
-  s = { '███████╗', '██╔════╝', '███████╗', '╚════██║', '███████║', '╚══════╝' },
+  c = { ' ██████╗', '██╔════╝', '██║     ', '██║     ', '╚██████╗', ' ╚═════╝' },
+  d = { '██████╗ ', '██╔══██╗', '██║  ██║', '██║  ██║', '██████╔╝', '╚═════╝ ' },
 }
 local HOME_TITLE = {}
 for row = 1, 6 do
   local line = ''
-  for _, ch in ipairs({ 'd', 'e', 'v', 'o', 'p', 's' }) do line = line .. HOME_LETTERS[ch][row] end
+  for _, ch in ipairs({ 'n', 'e', 'o', 'c', 'o', 'd', 'e' }) do line = line .. HOME_LETTERS[ch][row] end
   HOME_TITLE[row] = line
 end
 
@@ -2443,7 +2446,7 @@ local function home_content(kind, width, view)
   if width >= vim.fn.strdisplaywidth(HOME_TITLE[1]) + 4 then
     for _, l in ipairs(HOME_TITLE) do line({ l, 'DevopsHomeTitle' .. accent }) end
   else
-    line({ 'devops', 'DevopsHomeTitle' .. accent })
+    line({ 'NeoCode', 'DevopsHomeTitle' .. accent })
   end
   line()
   if diff then

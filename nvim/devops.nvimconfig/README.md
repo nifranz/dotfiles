@@ -1,4 +1,6 @@
-# Minimal DevOps Neovim config
+# NeoCode
+
+A minimal DevOps Neovim config.
 
 Two files, 11 plugins, Neovim 0.12+ (uses the built-in `vim.pack`, so there's no plugin manager to install).
 
@@ -18,11 +20,11 @@ pipx install ansible-lint            # optional, used by the Ansible server
 mkdir -p ~/.config/nvim/lua
 cp init.lua ~/.config/nvim/ && cp lua/recent.lua ~/.config/nvim/lua/
 nvim          # first start: confirm installing plugins; parsers then compile in the background
-:DevopsInstall   # installs all language servers via Mason, then :restart
+:NeoCodeInstall  # installs all language servers via Mason, then :restart
 ```
 
 `tree-sitter-cli` and a C compiler (Xcode CLT) are needed because the parsers are compiled locally.
-Servers that aren't installed are just skipped, so you can drop any you don't need from `:DevopsInstall`.
+Servers that aren't installed are just skipped, so you can drop any you don't need from `:NeoCodeInstall` (the old name `:DevopsInstall` still works).
 
 **Bars.** The top bar lists your open files as flat tabs, the current one in blue (herdr style); while the file tree or a panel has focus it keeps marking the file you were in. Each tab has a `×` to close it (`●` while it has unsaved changes — clicking it then tells you to save first). Too many tabs scroll around the current one (`‹ ›`). On the right, `Editor` and `Diff` switch between the editor and the review. The bar's rule sits below it, in a row of its own (blue, yellow in the Diff tab), with room before the windows' first lines. The Diff tab's accent is yellow, the colour of the tree's modified `M` (the editor's is blue), and it has its own tabs: every change you open in the review gets one — `name`, `name (staged)`, `name (conflict)`, or `name @abc1234` in a file history. Like VS Code's preview tab, a change opened in passing (`Tab` in the file list) replaces the previous passing one and shows in italics; it stays once you go into the diff (`Enter`, a click into a pane) or click its tab. `Cmd+1..9` pick these tabs while you're in the review, `×` removes one; after the last one the review stays open with a home page over the panes and the file list active (`q` closes the review). Opening a change never adds a tab to the editor: only files you open in the editor show there. The bottom bar is one tmux-style status line for all windows, blocks with angled edges: mode, git branch (the project folder outside git) with `+added ~changed -removed` lines, the file, diagnostics, filetype, and `line:char` in the mode colour (the percentage through the file is a setting). The branch shows at most 20 characters; when branch and file path don't both fit, the branch shrinks first (down to 10), then the path is shortened from the left so the file name stays.
 
@@ -135,6 +137,6 @@ ArgoCD and other CRDs don't have a schema the YAML server can guess. Add this at
 
 ## Commands
 
-`:Recent` recent projects picker · `:DevopsInstall` install servers · `:FormatToggle` format on save on/off, remembered (YAML and markdown are never auto-formatted) · `:Settings` settings · `:Ln` toggle line-number style ·
+`:Recent` recent projects picker · `:NeoCodeInstall` install servers · `:FormatToggle` format on save on/off, remembered (YAML and markdown are never auto-formatted) · `:Settings` settings · `:Ln` toggle line-number style ·
 `:DiffviewOpen` all changes side by side · `:DiffviewFileHistory %` file history ·
 `:lua vim.pack.update()` update plugins · `:Mason` manage servers · `:checkhealth` diagnose.
