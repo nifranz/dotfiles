@@ -65,7 +65,11 @@ key again focuses the existing view, and asking for the other kind (history vs w
 replaces it instead of spawning more tabpages. The panel lists Staged changes above Changes,
 and navigation follows that order — `j`/`k`, the arrow keys and `<Tab>` all move staged-first,
 so crossing the section border goes the way the list reads. Files are always shown in full —
-unchanged regions are never folded. Review is read-only:
+unchanged regions are never folded. Where a line exists on only one side, Neovim's
+`---------` filler is drawn as a muted diagonal hatch (╲) instead — one row per missing
+line, so both panes stay row-aligned and scroll together; edits in the working pane
+rescan the gaps, while merge-conflict and new-file views keep the native filler, and
+`diffopt` is restored when the view closes. Review is read-only:
 HEAD and INDEX panes are forced non-writable (upstream lets `:w` on the index pane re-stage
 the file), while the worktree side of an unstaged file stays editable because it is the live
 file. The view's tabpage is sealed against buffer switching: buffer-line clicks, `Cmd+1..9`,
