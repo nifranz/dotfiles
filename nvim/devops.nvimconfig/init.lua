@@ -2203,9 +2203,10 @@ local function bar_hl_apply()
     set('DevopsTabPreview', { bg = p.mantle, fg = p.overlay1, italic = true })
     set('DevopsTabSelPreview', { bg = accent, fg = p.crust, bold = true, italic = true })
     set('DevopsTabMore', { bg = p.crust, fg = accent })
-    -- review tabs of new (green) and deleted (red) files: the colour as the
-    -- background -- full when shown, a dim tint otherwise
-    for kind, c in pairs({ Add = p.green, Del = p.red }) do
+    -- review tabs of new (green), deleted (red) and modified (yellow, the
+    -- M badge) files: the colour as the background -- full when shown, a dim
+    -- tint otherwise
+    for kind, c in pairs({ Add = p.green, Del = p.red, Chg = p.yellow }) do
       local tint = mix(c, p.mantle, 0.3)
       set('DevopsTab' .. kind, { bg = tint, fg = p.text })
       set('DevopsTabPreview' .. kind, { bg = tint, fg = p.text, italic = true })
@@ -2237,7 +2238,8 @@ function _G.BufTabline()
   local tabs, sel = {}, 1
   ---One tab: `id` goes to the click / close handlers (a buffer number in
   ---the editor, a position in the review); `preview` draws it in italics.
-  ---`tone` 'Add' / 'Del' colours a review tab of a new / deleted file.
+  ---`tone` 'Add' / 'Del' / 'Chg' colours a review tab of a new / deleted /
+  ---modified file.
   local function add_tab(i, label, is_cur, id, click, close, mod, preview, tone)
     local text = (i <= 9 and (i .. ' ') or '') .. label
     local w = vim.fn.strdisplaywidth(text) + 2 -- 2: ' ×' / ' ●'
@@ -2260,7 +2262,8 @@ function _G.BufTabline()
     local shown = view and view.cur_entry and dv_entry_key(view.cur_entry)
     for i, e in ipairs(list) do
       local st = e.file and e.file.status
-      local tone = (st == 'A' or st == '?') and 'Add' or st == 'D' and 'Del' or nil
+      local tone = (st == 'A' or st == '?') and 'Add' or st == 'D' and 'Del'
+        or (st == 'M' or st == 'R' or st == 'C' or st == 'T') and 'Chg' or nil
       add_tab(i, e.label, e.key == shown, i, 'DevopsDiffTabClick', 'DevopsDiffTabClose', false, not e.kept, tone)
     end
   else
