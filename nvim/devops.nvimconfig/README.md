@@ -75,7 +75,9 @@ the file pickers (`Cmd+E/P/R/T`, `Cmd+Shift+G/O/M`, `F12`) refuse to run inside 
 would replace a diff window's buffer and tear the review apart). `Cmd+B` toggles the view's
 own file-list panel — hidden → shown + focused, focused → hidden, exactly like the tree
 (width-matched at 34; `Enter` opens the diff, `<Tab>`/`<S-Tab>` open the next/previous file). In the diff panes `<Tab>`/`<S-Tab>` jump to the next/previous change in the current file instead, centred. Closing any piece of the view
-— `q`, `Cmd+W`, `:q`, `:close` — closes the whole view, never a half of it.
+— `q`, `Cmd+W`, `:close` — closes the whole view, never a half of it; `:q` quits Neovim (see below).
+
+**`:q` quits Neovim from any window** — file tree, diffview panels and panes, help, editor splits — instead of closing just that window (`:q!`, `:quit`, `:wq` and `:x` likewise; unsaved buffers still prompt). To close a single split use `Ctrl-w c` (`:close`); `Ctrl-w o` (`:only`) closes all other windows.
 
 **File tree** (nvim-tree): `l` open/expand, `h` collapse/close, `a` new file/folder, `r` rename, `d` delete, `c`/`p` copy/paste, `g?` help; `q` does nothing (close the tree with `<Space>b` / Cmd+B). The selected row gets a VS Code style background highlight and no caret cursor. Git changes show as VS Code style badges right-aligned at the end of the row — `U` untracked, `M` modified, `A` added, `R` renamed, `D` deleted, `!` conflict — with a dot on folders that contain changes (coloured like their most urgent change inside) and a dim dot on git-ignored files. File and folder names carry the same status colour as their badge.
 
