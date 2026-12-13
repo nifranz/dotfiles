@@ -24,6 +24,8 @@ nvim          # first start: confirm installing plugins; parsers then compile in
 `tree-sitter-cli` and a C compiler (Xcode CLT) are needed because the parsers are compiled locally.
 Servers that aren't installed are just skipped, so you can drop any you don't need from `:DevopsInstall`.
 
+**Bars.** The top bar lists your open buffers as flat tabs, the current one in blue (herdr style); while the file tree or a panel has focus it keeps marking the file you were in. Too many tabs scroll around the current one (`‹ ›`), and while more than one tab page is open (the diff view opens one) numbered blocks on the right switch between them. The bottom bar is one tmux-style status line for all windows: mode, project, git branch with `+added ~changed -removed` lines, the file, diagnostics, filetype, position and a clock.
+
 File icons come from `mini.icons`: Nerd Font glyphs coloured from the Catppuccin palette, close to VS Code's Catppuccin icon theme. It stands in for `nvim-web-devicons`, so the tree, the diff view and the pickers use it. Coming from an older version of this config, `:lua vim.pack.del({ 'nvim-web-devicons' })` removes the old icon plugin.
 
 ## Ghostty
@@ -37,7 +39,7 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 
 | Key | Action |
 |---|---|
-| Cmd+1…9 | Go to buffer N (numbers shown in the top bar) |
+| Cmd+1…9 | Go to buffer N (numbers shown in the top bar; click a tab to switch, `+` for a new buffer) |
 | Cmd+W / Cmd+S | Close buffer / save |
 | Cmd+B / `<Space>b` | Sidebar: opens + focuses the file tree; closes it only when focus is already there (in a diff view `<Space>b` is diffview's own file-panel toggle) |
 | Cmd+Shift+E / Cmd+Shift+G | Focus file tree / git changes |
