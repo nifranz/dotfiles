@@ -11,7 +11,7 @@ vim.g.mapleader = ' '                               -- only used for a few rarel
 vim.g.loaded_netrw, vim.g.loaded_netrwPlugin = 1, 1 -- nvim-tree replaces netrw
 
 local o = vim.opt
-o.number, o.relativenumber = false, true -- relative by default; `ln` or `:Ln` toggles
+o.number, o.relativenumber = false, true -- relative by default; <Space>ln or :Ln toggles
 o.signcolumn = 'yes'
 o.cursorline = true
 o.mouse = 'a'
@@ -31,21 +31,14 @@ o.completeopt = { 'menuone', 'noselect', 'popup' }
 
 -- Flip between absolute line numbers and relative ones (cursor line shows 0,
 -- its neighbours 1,2,3, …). Window-local like Vim's own options; the file tree
--- keeps its numbers off. `:Ln`, typing `:ln` and the `ln` key all do the same.
+-- keeps its numbers off. `:Ln` and `<Space>ln` do the same (user commands must
+-- start uppercase, and `:ln` is Vim's own :lnoremap).
 local function toggle_line_numbers()
   if vim.bo.filetype == 'NvimTree' then return end
   vim.wo.relativenumber = not vim.wo.relativenumber
   vim.wo.number = not vim.wo.relativenumber
   vim.notify('Line numbers: ' .. (vim.wo.number and 'absolute' or 'relative'))
 end
--- Neovim refuses user-command names that don't start with an uppercase letter
--- (E5113 / E183), so the command itself is `:Ln`; this maps typing `:ln<CR>`
--- onto it. The guard leaves `ln` untouched anywhere else on the command line
--- (e.g. inside a search pattern), so only a bare `:ln` becomes the command.
-vim.keymap.set('c', 'ln', function()
-  if vim.fn.getcmdline() == ':ln' then return '<C-c>:Ln<CR>' end
-  return 'ln'
-end, { expr = true, desc = 'Type :ln for the line-number toggle' })
 vim.api.nvim_create_user_command('Ln', toggle_line_numbers,
   { desc = 'Toggle absolute/relative line numbers' })
 
@@ -1086,7 +1079,7 @@ map('v', '<D-/>', 'gc', { remap = true, desc = 'Toggle comment' })
 map('n', '<F2>', vim.lsp.buf.rename, { desc = 'Rename symbol' })
 map('n', '<F12>', outside_view(vim.lsp.buf.definition), { desc = 'Go to definition' })
 map('n', '<Esc>', '<Cmd>nohlsearch<CR>')
-map('n', 'ln', toggle_line_numbers, { desc = 'Toggle line numbers' })
+map('n', '<leader>ln', toggle_line_numbers, { desc = 'Toggle line numbers' })
 
 -- Git hunks (rarely needed, so on the leader key)
 map('n', ']h', '<Cmd>Gitsigns nav_hunk next<CR>', { desc = 'Next git hunk' })
