@@ -21,13 +21,15 @@ local Settings = {
     format_on_save = true,       -- LSP formatting on :w (YAML/markdown never)
     relative_numbers = true,     -- relative line numbers (else absolute)
     statusline_percent = false,  -- percentage through the file in the status line
+    diff_list_flat = false,      -- diff view's file list: flat (path after the name) or folders
   },
   labels = {
     format_on_save = 'Format on save',
     relative_numbers = 'Relative line numbers',
     statusline_percent = 'Status line: percentage through file',
+    diff_list_flat = 'Diff file list: flat, path after the name',
   },
-  order = { 'format_on_save', 'relative_numbers', 'statusline_percent' },
+  order = { 'format_on_save', 'relative_numbers', 'statusline_percent', 'diff_list_flat' },
   values = {},
 }
 do
@@ -366,7 +368,11 @@ local function dv_load()
   enhanced_diff_hl = true,
   -- pixel-match the nvim-tree sidebar (width 34) so the two left panels read as
   -- one column; deep-merged, so diffview's other file_panel defaults stay
-  file_panel = { win_config = { width = 34 } },
+  file_panel = {
+    win_config = { width = 34 },
+    -- folders, or a flat list with the path after the name (a setting)
+    listing_style = Settings.get('diff_list_flat') and 'list' or 'tree',
+  },
   view = {
     -- layouts stay at their defaults (diff2_horizontal = side by side)
     -- no winbar labels ("INDEX - …"): the first row of every window is the
@@ -393,6 +399,25 @@ local function dv_load()
   dv_patch_job()
   dv_patch_ui()
 end
+
+-- the "Diff file list: flat" setting, live: new views read it from the
+-- config, open ones switch like diffview's own listing-style toggle
+Settings.watch('diff_list_flat', function(flat)
+  if not dv_loaded then return end
+  local style = flat and 'list' or 'tree'
+  pcall(function() require('diffview.config').get_config().file_panel.listing_style = style end)
+  for _, v in ipairs(require('diffview.lib').views or {}) do
+    local p = v.panel
+    if p and p.listing_style and p.update_components then
+      pcall(function()
+        p.listing_style = style
+        p:update_components()
+        p:render()
+        p:redraw()
+      end)
+    end
+  end
+end)
 
 -- diffview's own plugin file would define these commands at startup; ours
 -- load diffview first. Same behaviour otherwise (see plugin/diffview.lua).
@@ -545,8 +570,183 @@ do
   char_hl_apply()
   vim.api.nvim_create_autocmd('ColorScheme', { callback = char_hl_apply })
 
+  -- Divergence 7: the file list's rows, VS Code style. diffview starts each
+  -- row with the status letter (M, A, D, ?, …) plus a fixed indent; here the
+  -- letter -- after the +added -removed counts -- sits at the right edge and
+  -- the row starts with the folder indent only (2 per level, a file's icon
+  -- under its folder's icon), leaving the width to the file name. In the
+  -- flat list (setting "Diff file list: flat") the folder path follows the
+  -- name, muted. Too long: the path is cut first (from its start), then the
+  -- name. diffview's renderer is one module the panel requires on each
+  -- render; this replaces it whole (same sections, headers and colours).
+  local function dv_make_renderer(config, hl, utils)
+    local pl = utils.path
+    local W = vim.fn.strdisplaywidth
+
+    local function cut_end(s, n)
+      if W(s) <= n then return s end
+      if n <= 1 then return n == 1 and '…' or '' end
+      local out = ''
+      for i = 0, vim.fn.strchars(s) - 1 do
+        local c = vim.fn.strcharpart(s, i, 1)
+        if W(out .. c) > n - 1 then break end
+        out = out .. c
+      end
+      return out .. '…'
+    end
+    local function cut_start(s, n)
+      if W(s) <= n then return s end
+      if n <= 1 then return n == 1 and '…' or '' end
+      local out = ''
+      for i = vim.fn.strchars(s) - 1, 0, -1 do
+        local c = vim.fn.strcharpart(s, i, 1)
+        if W(c .. out) > n - 1 then break end
+        out = c .. out
+      end
+      return '…' .. out
+    end
+
+    ---One row: `lead` pieces, name, optional muted path on the left; `right`
+    ---pieces at the right edge of `width`.
+    local function row(comp, width, lead, name, name_hl, path, right)
+      local lw, rw = 0, 0
+      for _, p in ipairs(lead) do lw = lw + W(p[1]) end
+      for _, p in ipairs(right) do rw = rw + W(p[1]) end
+      local room = math.max(width - lw - rw - 1, 1) -- 1: a gap before the right part
+      local tail = (path and path ~= '') and path or nil
+      if W(name) > room then
+        name, tail = cut_end(name, room), nil
+      elseif tail and W(name) + 1 + W(tail) > room then
+        local left = room - W(name) - 1
+        tail = left >= 3 and cut_start(tail, left) or nil
+      end
+      for _, p in ipairs(lead) do comp:add_text(p[1], p[2]) end
+      comp:add_text(name, name_hl)
+      local used = lw + W(name)
+      if tail then
+        comp:add_text(' ' .. tail, 'DiffviewFilePanelPath')
+        used = used + 1 + W(tail)
+      end
+      comp:add_text((' '):rep(math.max(width - used - rw, 1)))
+      for _, p in ipairs(right) do comp:add_text(p[1], p[2]) end
+      comp:ln()
+    end
+
+    local function render_file(comp, width, show_path, depth)
+      local file = comp.context
+      local right = {}
+      if file.stats then
+        if file.stats.additions then
+          right[#right + 1] = { '+' .. file.stats.additions, 'DiffviewFilePanelInsertions' }
+          right[#right + 1] = { ' ' }
+          right[#right + 1] = { '-' .. tostring(file.stats.deletions), 'DiffviewFilePanelDeletions' }
+          right[#right + 1] = { ' ' }
+        elseif file.stats.conflicts then
+          local has = file.stats.conflicts > 0
+          right[#right + 1] = { tostring(has and file.stats.conflicts or config.get_config().signs.done),
+            has and 'DiffviewFilePanelConflicts' or 'DiffviewFilePanelInsertions' }
+          right[#right + 1] = { ' ' }
+        end
+      end
+      if file.kind == 'conflicting' and not (file.stats and file.stats.conflicts) then
+        right[#right + 1] = { '! ', 'DiffviewFilePanelConflicts' }
+      end
+      right[#right + 1] = { file.status, hl.get_git_hl(file.status) }
+      local icon, icon_hl = hl.get_file_icon(file.basename, file.extension)
+      local lead = { { (' '):rep((depth or 0) * 2) } }
+      if icon and icon ~= '' then lead[#lead + 1] = { icon, icon_hl } end
+      row(comp, width, lead, file.basename,
+        file.active and 'DiffviewFilePanelSelected' or 'DiffviewFilePanelFileName',
+        show_path and file.parent_path or nil, right)
+    end
+
+    local function dir_status(ctx, tree_options)
+      local fs = tree_options.folder_statuses
+      if fs == 'always' or (fs == 'only_folded' and ctx.collapsed) then return ctx.status end
+      return ' '
+    end
+
+    local function render_tree(comp, width, depth)
+      local conf = config.get_config()
+      if comp.name == 'file' then return render_file(comp, width, false, depth) end
+      if comp.name ~= 'directory' then return end
+      local dir, items, ctx = comp.components[1], comp.components[2], comp.context
+      local lead = {
+        { (' '):rep(depth * 2) },
+        { (ctx.collapsed and conf.signs.fold_closed or conf.signs.fold_open) .. ' ', 'DiffviewNonText' },
+      }
+      if conf.use_icons then
+        lead[#lead + 1] = { (ctx.collapsed and conf.icons.folder_closed or conf.icons.folder_open) .. ' ',
+          'DiffviewFolderSign' }
+      end
+      row(dir, width, lead, ctx.name, 'DiffviewFolderName', nil,
+        { { dir_status(ctx, conf.file_panel.tree_options), hl.get_git_hl(ctx.status) } })
+      if not ctx.collapsed then
+        for _, item in ipairs(items.components) do render_tree(item, width, depth + 1) end
+      end
+    end
+
+    local function render_files(style, comp, width)
+      for _, c in ipairs(comp.components) do
+        if style == 'list' then render_file(c, width, true) else render_tree(c, width, 0) end
+      end
+    end
+
+    return function(panel)
+      if not panel.render_data then return end
+      panel.render_data:clear()
+      local conf = config.get_config()
+      local width = panel:infer_width()
+      if panel.winid and vim.api.nvim_win_is_valid(panel.winid) then
+        local info = vim.fn.getwininfo(panel.winid)[1]
+        width = info.width - info.textoff
+      end
+      width = math.max(width - 1, 10) -- 1: never touch the window edge
+
+      local comp = panel.components.path.comp
+      comp:add_line(pl:truncate(pl:vim_fnamemodify(panel.adapter.ctx.toplevel, ':~'), width - 6),
+        'DiffviewFilePanelRootPath')
+      if conf.show_help_hints and panel.help_mapping then
+        comp:add_text('Help: ', 'DiffviewFilePanelPath')
+        comp:add_line(panel.help_mapping, 'DiffviewFilePanelCounter')
+        comp:add_line()
+      end
+
+      local function section(name, title, files)
+        local c = panel.components[name]
+        c.title.comp:add_text(title .. ' ', 'DiffviewFilePanelTitle')
+        c.title.comp:add_text('(' .. #files .. ')', 'DiffviewFilePanelCounter')
+        c.title.comp:ln()
+        render_files(panel.listing_style, c.files.comp, width)
+        c.margin.comp:add_line()
+      end
+      if #panel.files.conflicting > 0 then section('conflicting', 'Conflicts', panel.files.conflicting) end
+      local others = #panel.files.conflicting > 0 or #panel.files.staged > 0
+      if #panel.files.working > 0 or not others then section('working', 'Changes', panel.files.working) end
+      if #panel.files.staged > 0 then section('staged', 'Staged changes', panel.files.staged) end
+
+      if panel.rev_pretty_name or (panel.path_args and #panel.path_args > 0) then
+        local extra = utils.vec_join({ panel.rev_pretty_name }, panel.path_args or {})
+        panel.components.info.title.comp:add_line('Showing changes for:', 'DiffviewFilePanelTitle')
+        comp = panel.components.info.entries.comp
+        for _, arg in ipairs(extra) do
+          local rel = pl:relative(arg, panel.adapter.ctx.toplevel)
+          comp:add_line(pl:truncate(rel == '' and '.' or rel, width - 5), 'DiffviewFilePanelPath')
+        end
+      end
+    end
+  end
+
   -- everything below touches diffview's modules: applied by dv_load()
   dv_patch_ui = function()
+  do
+    local ok_c, c = pcall(require, 'diffview.config')
+    local ok_h, h = pcall(require, 'diffview.hl')
+    local ok_u, u = pcall(require, 'diffview.utils')
+    if ok_c and ok_h and ok_u and u.path then
+      package.loaded['diffview.scene.views.diff.render'] = dv_make_renderer(c, h, u)
+    end
+  end
   local ok_win, win_mod = pcall(require, 'diffview.scene.window')
   if ok_win and win_mod.Window and win_mod.Window.apply_file_winopts then
     local orig_afw = win_mod.Window.apply_file_winopts
@@ -838,6 +1038,8 @@ local tree_git_badges = {
 
 local function tree_selection_highlight()
   vim.api.nvim_set_hl(0, 'NvimTreeCursorLine', { bg = frappe.surface1 })
+  -- the diff view's file lists select a row the same way (see CARETLESS below)
+  vim.api.nvim_set_hl(0, 'DevopsListCursorLine', { bg = frappe.surface1 })
   for group, fg in pairs(tree_git_badges) do
     vim.api.nvim_set_hl(0, group, { fg = fg })
   end
@@ -859,9 +1061,33 @@ vim.api.nvim_create_autocmd('ColorScheme', { callback = tree_selection_highlight
 -- whole definition, clearing color and blend -- so the default cursor returns.
 vim.api.nvim_set_hl(0, 'UICursor', {})
 vim.opt.guicursor:append('a:UICursor')
-vim.api.nvim_create_autocmd({ 'WinEnter', 'ColorScheme' }, {
+-- the same for the diff view's file lists: lists, not editors
+local CARETLESS = { DiffviewFiles = true, DiffviewFileHistory = true }
+
+-- Side panels are lists, not editors: no ~ below their last entry, and the
+-- diff view's lists select a whole row like the tree (DevopsListCursorLine).
+local PANELS = { NvimTree = true, DiffviewFiles = true, DiffviewFileHistory = true, devopsdiffhome = true }
+local function panel_winopts(buf)
+  if not (vim.api.nvim_buf_is_valid(buf) and PANELS[vim.bo[buf].filetype]) then return end
+  for _, w in ipairs(vim.fn.win_findbuf(buf)) do
+    vim.api.nvim_win_call(w, function() vim.opt_local.fillchars:append({ eob = ' ' }) end)
+    if CARETLESS[vim.bo[buf].filetype] then
+      vim.wo[w].cursorline = true
+      vim.wo[w].signcolumn = 'no' -- no signs in a file list: the 2 columns go to the names
+      local wh = vim.wo[w].winhighlight
+      if not wh:find('CursorLine:', 1, true) then
+        vim.wo[w].winhighlight = (wh == '' and '' or wh .. ',') .. 'CursorLine:DevopsListCursorLine'
+      end
+    end
+  end
+end
+vim.api.nvim_create_autocmd({ 'FileType', 'BufWinEnter', 'WinEnter' }, {
+  callback = function(args) panel_winopts(args.buf) end,
+})
+vim.api.nvim_create_autocmd({ 'WinEnter', 'BufEnter', 'ColorScheme' }, {
   callback = function()
-    local is_tree = require('nvim-tree.api').tree.is_tree_buf(vim.api.nvim_get_current_buf())
+    local buf = vim.api.nvim_get_current_buf()
+    local is_tree = require('nvim-tree.api').tree.is_tree_buf(buf) or CARETLESS[vim.bo[buf].filetype]
     if is_tree then
       vim.api.nvim_set_hl(0, 'UICursor',
         { fg = frappe.surface1, bg = frappe.surface1, blend = 100 })
@@ -2552,7 +2778,7 @@ do
   end
 
   -- Settings menu: a key per setting flips it; stays open until Esc / q.
-  local SET_KEYS = { format_on_save = 'f', relative_numbers = 'r', statusline_percent = 'p' }
+  local SET_KEYS = { format_on_save = 'f', relative_numbers = 'r', statusline_percent = 'p', diff_list_flat = 'l' }
   function _G.DevopsSettingsMenu()
     while true do
       local items, by_key = {}, {}
