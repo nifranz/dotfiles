@@ -718,7 +718,8 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'ColorScheme' }, {
 -- (a switch would replace a diff window's buffer and tear the review apart);
 -- Cmd+Shift+E stays put, Cmd+B toggles the view's own file-list panel.
 -- Closing any piece of the view -- q,
--- Cmd+W, :q/:close -- closes the whole view, never a half-torn review.
+-- Cmd+W, :close -- closes the whole view, never a half-torn review (a typed
+-- :q quits Neovim altogether, see "Typed :q quits Neovim").
 ---------------------------------------------------------------------------
 local DV_BUSY = 'Diff view is open -- press q to close it first'
 
@@ -1285,6 +1286,21 @@ local function sidebar_toggle()
     api.tree.close()
   else
     api.tree.open() -- opens if closed, otherwise just moves focus there (current file revealed)
+  end
+end
+
+-- Typed :q quits Neovim from any window -- file tree, diffview panels and
+-- panes, help, editor splits -- instead of closing just that window. A
+-- command-line abbreviation, so it applies only when the whole typed command is
+-- q / quit / wq / x (with or without !); :close (Ctrl-w c) still closes one
+-- window, :only (Ctrl-w o) all others. Unsaved buffers prompt ('confirm').
+do
+  local QUIT = { q = 'qa', quit = 'qa', wq = 'w | qa', x = 'up | qa' }
+  for lhs, rhs in pairs(QUIT) do
+    vim.keymap.set('ca', lhs, function()
+      if vim.fn.getcmdtype() == ':' and vim.fn.getcmdline() == lhs then return rhs end
+      return lhs
+    end, { expr = true, desc = ':' .. lhs .. ' quits Neovim' })
   end
 end
 
