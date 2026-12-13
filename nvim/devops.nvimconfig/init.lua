@@ -1779,20 +1779,27 @@ local function listed_bufs()
   return vim.tbl_map(function(b) return b.bufnr end, vim.fn.getbufinfo({ buflisted = 1 }))
 end
 
+-- Two accents: blue in the editor, yellow in the Diff tab -- the colour of
+-- the tree's modified "M" badge (TreeGitModified), so "changes" read the same
+-- everywhere. The Diff tab's groups carry a "Diff" suffix.
 local function bar_hl_apply()
   local p = require('catppuccin.palettes').get_palette('frappe')
-  local function set(name, spec)
-    spec.underline, spec.sp = true, p.blue -- the thin rule under the whole bar
-    vim.api.nvim_set_hl(0, name, spec)
+  for suffix, accent in pairs({ [''] = p.blue, Diff = p.yellow }) do
+    local function set(name, spec)
+      spec.underline, spec.sp = true, accent -- the thin rule under the whole bar
+      vim.api.nvim_set_hl(0, name .. suffix, spec)
+    end
+    set('DevopsTabFill', { bg = p.crust, fg = p.overlay1 })
+    set('DevopsTab', { bg = p.mantle, fg = p.overlay1 })
+    set('DevopsTabMod', { bg = p.mantle, fg = p.peach })
+    set('DevopsTabSel', { bg = accent, fg = p.crust, bold = true })
+    -- a change opened in passing in the review (VS Code's preview tab)
+    set('DevopsTabPreview', { bg = p.mantle, fg = p.overlay1, italic = true })
+    set('DevopsTabSelPreview', { bg = accent, fg = p.crust, bold = true, italic = true })
+    set('DevopsTabMore', { bg = p.crust, fg = accent })
   end
-  set('DevopsTabFill', { bg = p.crust, fg = p.overlay1 })
-  set('DevopsTab', { bg = p.mantle, fg = p.overlay1 })
-  set('DevopsTabMod', { bg = p.mantle, fg = p.peach })
-  set('DevopsTabSel', { bg = p.blue, fg = p.crust, bold = true })
-  -- a change opened in passing in the review (VS Code's preview tab)
-  set('DevopsTabPreview', { bg = p.mantle, fg = p.overlay1, italic = true })
-  set('DevopsTabSelPreview', { bg = p.blue, fg = p.crust, bold = true, italic = true })
-  set('DevopsTabMore', { bg = p.crust, fg = p.blue })
+  -- the Diff / History block seen from the editor: its label in the diff accent
+  vim.api.nvim_set_hl(0, 'DevopsTabDiffLabel', { bg = p.mantle, fg = p.yellow, underline = true, sp = p.blue })
 end
 bar_hl_apply()
 vim.api.nvim_create_autocmd('ColorScheme', { callback = bar_hl_apply })
@@ -1865,8 +1872,9 @@ function _G.BufTabline()
         label = editors == 1 and 'Editor' or ('Editor ' .. editors)
       end
       local close = view and ('%0@v:lua.DevopsDiffClose@×%X ') or ''
-      pages = pages .. '%#DevopsTabFill# %#' .. (tp == curtp and 'DevopsTabSel' or 'DevopsTab')
-        .. '#%' .. t .. 'T  ' .. label .. '  %T' .. close
+      local hl = tp == curtp and 'DevopsTabSel'
+        or ((view or dv_is_home(tp)) and not in_diff and 'DevopsTabDiffLabel' or 'DevopsTab')
+      pages = pages .. '%#DevopsTabFill# %#' .. hl .. '#%' .. t .. 'T  ' .. label .. '  %T' .. close
       pages_w = pages_w + vim.api.nvim_strwidth(label) + 5 + (view and 2 or 0)
     end
   end
@@ -1891,11 +1899,14 @@ function _G.BufTabline()
 
   local parts = {}
   for j = lo, hi do parts[#parts + 1] = tabs[j].s end
-  return (lo > 1 and '%#DevopsTabMore# ‹' or '')
+  local s = (lo > 1 and '%#DevopsTabMore# ‹' or '')
     .. table.concat(parts, '%#DevopsTabFill# ')
     .. (hi < #tabs and '%#DevopsTabMore#› ' or '')
     .. (in_diff and '%#DevopsTabFill#' or '%#DevopsTabFill# %0@v:lua.BufTablineNew@+%X %#DevopsTabFill#')
     .. '%=' .. pages
+  -- in the Diff tab the whole bar takes the diff accent
+  if in_diff then s = s:gsub('%%#(DevopsTab%a*)#', '%%#%1Diff#') end
+  return s
 end
 
 vim.o.showtabline = 2
