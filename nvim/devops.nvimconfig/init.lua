@@ -69,14 +69,41 @@ vim.pack.add({
   gh('b0o/SchemaStore.nvim'),                                        -- JSON/YAML schemas (gitlab-ci, argo, compose, …)
   gh('ibhagwan/fzf-lua'),                                            -- Cmd+P, grep, symbols
   gh('nvim-tree/nvim-tree.lua'),                                     -- file tree
-  gh('nvim-tree/nvim-web-devicons'),                                 -- icons (Ghostty ships Nerd Font symbols)
+  gh('echasnovski/mini.icons'),                                      -- file icons (Nerd Font glyphs, Catppuccin colours)
   gh('lewis6991/gitsigns.nvim'),                                     -- git gutter + side-by-side diff
   gh('sindrets/diffview.nvim'),                                      -- side-by-side diff review of all changes
   gh('MeanderingProgrammer/render-markdown.nvim'),                   -- markdown preview in the editor
   { src = gh('catppuccin/nvim'),                 name = 'catppuccin' }, -- colorscheme
 })
 
-require('catppuccin').setup({ flavour = 'frappe', transparent_background = true })
+-- File icons: mini.icons instead of nvim-web-devicons, for the VS Code
+-- Catppuccin icon theme's look -- a terminal can't draw its SVG icons, but
+-- mini.icons colours its Nerd Font glyphs from a small set of groups that
+-- catppuccin paints in its palette (the 'mini' integration below), instead of
+-- devicons' per-language rainbow. It stands in for nvim-web-devicons, so
+-- nvim-tree, diffview and fzf-lua pick it up unchanged; this must run before
+-- any of them loads. The additions fill gaps for files this setup meets often.
+require('mini.icons').setup({
+  extension = {
+    tfstate = { glyph = '󱁢', hl = 'MiniIconsGrey' },   -- Terraform state
+    log     = { glyph = '󰌱', hl = 'MiniIconsGrey' },
+    pub     = { glyph = '󰌆', hl = 'MiniIconsYellow' }, -- public keys
+    key     = { glyph = '󰌆', hl = 'MiniIconsRed' },    -- private keys
+  },
+  file = {
+    ['Chart.lock']     = { glyph = '󰌾', hl = 'MiniIconsGrey' },
+    ['.helmignore']    = { glyph = '󰊢', hl = 'MiniIconsGrey' },
+    ['Caddyfile']      = { glyph = '󰒓', hl = 'MiniIconsGreen' },
+    ['ghostty.config'] = { glyph = '󰒓', hl = 'MiniIconsGrey' },
+  },
+})
+MiniIcons.mock_nvim_web_devicons()
+
+require('catppuccin').setup({
+  flavour = 'frappe',
+  transparent_background = true,
+  integrations = { mini = { enabled = true } }, -- MiniIcons* groups in the palette
+})
 vim.cmd.colorscheme('catppuccin')
 
 ---------------------------------------------------------------------------

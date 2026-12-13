@@ -24,6 +24,8 @@ nvim          # first start: confirm installing plugins; parsers then compile in
 `tree-sitter-cli` and a C compiler (Xcode CLT) are needed because the parsers are compiled locally.
 Servers that aren't installed are just skipped, so you can drop any you don't need from `:DevopsInstall`.
 
+File icons come from `mini.icons`: Nerd Font glyphs coloured from the Catppuccin palette, close to VS Code's Catppuccin icon theme. It stands in for `nvim-web-devicons`, so the tree, the diff view and the pickers use it. Coming from an older version of this config, `:lua vim.pack.del({ 'nvim-web-devicons' })` removes the old icon plugin.
+
 ## Ghostty
 
 Make Ghostty pass these Cmd keys to Neovim instead of handling them itself:
