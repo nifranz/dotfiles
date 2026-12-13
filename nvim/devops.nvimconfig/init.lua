@@ -30,14 +30,21 @@ o.fillchars:append({ diff = '╲' }) -- diff filler rows as a diagonal hatch, no
 o.completeopt = { 'menuone', 'noselect', 'popup' }
 
 -- Flip between absolute line numbers and relative ones (cursor line shows 0,
--- its neighbours 1,2,3, …). Window-local like Vim's own options; the file tree
--- keeps its numbers off. `:Ln` and `<Space>ln` do the same (user commands must
--- start uppercase, and `:ln` is Vim's own :lnoremap).
+-- its neighbours 1,2,3, …) everywhere at once: every window in every tab that
+-- shows numbers, plus the global default for windows opened later. Windows
+-- with numbers off (file tree, panels, terminals, floats) stay off. `:Ln` and
+-- `<Space>ln` do the same (user commands must start uppercase, and `:ln` is
+-- Vim's own :lnoremap).
 local function toggle_line_numbers()
-  if vim.bo.filetype == 'NvimTree' then return end
-  vim.wo.relativenumber = not vim.wo.relativenumber
-  vim.wo.number = not vim.wo.relativenumber
-  vim.notify('Line numbers: ' .. (vim.wo.number and 'absolute' or 'relative'))
+  local relative = not vim.go.relativenumber
+  vim.go.relativenumber, vim.go.number = relative, not relative
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if vim.wo[w].number or vim.wo[w].relativenumber then
+      vim.api.nvim_set_option_value('relativenumber', relative, { scope = 'local', win = w })
+      vim.api.nvim_set_option_value('number', not relative, { scope = 'local', win = w })
+    end
+  end
+  vim.notify('Line numbers: ' .. (relative and 'relative' or 'absolute'))
 end
 vim.api.nvim_create_user_command('Ln', toggle_line_numbers,
   { desc = 'Toggle absolute/relative line numbers' })
@@ -426,6 +433,8 @@ end
 --  5. Muted hatch for missing lines. Where a line exists on one side only,
 --     nvim draws filler rows; 'fillchars' diff:╲ makes them a diagonal
 --     hatch (VS Code's gap band) and DiffDelete is pointed at a dim grey.
+--  6. Line-true cursor in the other pane: upstream copies the worktree
+--     pane's line number onto the index pane (see the sync_scroll wrap).
 do
   -- Divergence 4's groups. mix_hex blends palette colour a into base b at
   -- weight t; the line-level tints (DiffAdd & co) sit near 0.2, character-
@@ -489,6 +498,28 @@ do
           if remap.DiffDelete then parts[#parts + 1] = 'DiffDelete:DevopsDiffHatch' end
           vim.wo[self.id].winhl = table.concat(parts, ',')
         end
+      end
+    end
+  end
+
+  -- Divergence 6: Layout:sync_scroll (layout.lua @ 4516612) reads the main
+  -- (worktree) pane's cursor and then sets that raw line NUMBER on whichever
+  -- pane has the most lines -- a different buffer when the index side is
+  -- longer, so its cursor lands off by the net lines added/removed above.
+  -- Redo it as a real motion in the main pane afterwards: cursorbind maps
+  -- the line through the diff onto the other side.
+  local ok_lay, lay_mod = pcall(require, 'diffview.scene.layout')
+  if ok_lay and lay_mod.Layout and lay_mod.Layout.sync_scroll then
+    local orig_sync = lay_mod.Layout.sync_scroll
+    lay_mod.Layout.sync_scroll = function(self, ...)
+      local main = self:get_main_win()
+      local ok_c, cur = pcall(vim.api.nvim_win_get_cursor, main and main.id or -1)
+      orig_sync(self, ...)
+      if ok_c and vim.api.nvim_win_is_valid(main.id) then
+        pcall(vim.api.nvim_win_call, main.id, function()
+          vim.cmd('norm! ' .. cur[1] .. 'G')
+          vim.api.nvim_win_set_cursor(main.id, cur)
+        end)
       end
     end
   end
@@ -801,12 +832,74 @@ local function dv_real(p)
   return (ok and rp) or p
 end
 
+---Bring a working-diff view to the file `src` was taken from: select its
+---entry (working changes first, then conflicts, then staged), focus the
+---worktree pane and put the cursor on the same line, centred. A clean file
+---leaves the view as diffview opened it. Works on a view that is still
+---loading its file list: the first file_open_post (diffview opening its
+---default file) is the cue to switch, the one for our entry to place.
+---@param src { path: string, lnum: integer, col: integer }
+local function dv_reveal(view, src)
+  if not (src and view and view.files and view.emitter) then return end
+  local target, done, switched
+
+  local function pick()
+    for _, list in ipairs({ view.files.working, view.files.conflicting, view.files.staged }) do
+      for _, f in ipairs(list or {}) do
+        if dv_real(f.absolute_path) == src.path then return f end
+      end
+    end
+  end
+
+  local function place()
+    local main = view.cur_layout and view.cur_layout:get_main_win()
+    if not (main and vim.api.nvim_win_is_valid(main.id)) then return end
+    vim.api.nvim_set_current_win(main.id)
+    local lnum = math.min(src.lnum, vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(main.id)))
+    -- a real motion, so cursorbind maps the line onto the index pane
+    vim.cmd('norm! ' .. lnum .. 'G')
+    pcall(vim.api.nvim_win_set_cursor, main.id, { lnum, src.col })
+    vim.cmd('norm! zz')
+  end
+
+  local listener
+  local function finish()
+    done = true
+    vim.schedule(function() pcall(view.emitter.off, view.emitter, listener, 'file_open_post') end)
+  end
+
+  local function step(entry)
+    if done then return end
+    target = target or pick()
+    if not target then return finish() end -- no changes in that file
+    if entry == target then
+      finish()
+      return vim.schedule(function() pcall(place) end)
+    end
+    if not switched then
+      switched = true
+      view:set_file(target, true, true)
+    end
+  end
+
+  listener = function(_, entry) pcall(step, entry) end
+  view.emitter:on('file_open_post', listener)
+  if view.files:len() > 0 then pcall(step, view.cur_entry) end -- already loaded
+end
+
 ---Open a view of `kind`, or focus / replace the one for this repo.
 ---@param kind string panel filetype identifying the view kind
 ---@param cmd string diffview command to run when opening fresh
 local function dv_open(kind, cmd)
   local lib = dv_lib()
   if not lib then return vim.cmd(cmd) end
+
+  -- working diff opened from a file: land on that file's changes
+  local src
+  if kind == 'DiffviewFiles' and vim.bo.buftype == '' and vim.fn.expand('%') ~= '' then
+    local pos = vim.api.nvim_win_get_cursor(0)
+    src = { path = dv_real(vim.fn.expand('%:p')), lnum = pos[1], col = pos[2] }
+  end
 
   local function close(view)
     view:close()
@@ -824,7 +917,8 @@ local function dv_open(kind, cmd)
       local repo = dv_real(v.adapter and v.adapter.ctx and v.adapter.ctx.toplevel)
       if tp and vim.api.nvim_tabpage_is_valid(tp) and root and repo == root then
         if dv_kind(v) == kind then
-          return vim.api.nvim_set_current_tabpage(tp) -- focus, don't spawn
+          vim.api.nvim_set_current_tabpage(tp) -- focus, don't spawn
+          return dv_reveal(v, src)
         end
         close(v) -- asked for the other kind: replace it
         break
@@ -833,6 +927,7 @@ local function dv_open(kind, cmd)
   end
   lib.dispose_stray_views() -- drop views whose tabpage was closed by hand
   vim.cmd(cmd)
+  dv_reveal(lib.get_current_view(), src)
 end
 
 ---Wrap an editing action so it refuses to run inside a view's tabpage.
