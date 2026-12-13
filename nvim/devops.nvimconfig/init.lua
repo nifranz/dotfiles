@@ -4,6 +4,7 @@
 -- of the rest (section 10).
 
 vim.loader.enable() -- cache compiled Lua modules (faster startup)
+local INIT_START = vim.uv.hrtime() -- the home page shows how long startup took
 
 ---------------------------------------------------------------------------
 -- 1. Options
@@ -1020,6 +1021,29 @@ require('nvim-tree').setup({
   end,
 })
 
+-- A file written for the first time (:w name from an empty buffer, :saveas)
+-- shows up in the tree right away: nvim-tree's file watcher can miss it, so
+-- the tree reloads after the write. Files that already existed don't trigger
+-- it -- nothing in the tree's listing changes for them.
+do
+  local new_file = {}
+  vim.api.nvim_create_autocmd('BufWritePre', {
+    callback = function(args)
+      new_file[args.buf] = vim.fn.filereadable(vim.api.nvim_buf_get_name(args.buf)) == 0
+    end,
+  })
+  vim.api.nvim_create_autocmd('BufWritePost', {
+    callback = function(args)
+      if not new_file[args.buf] then return end
+      new_file[args.buf] = nil
+      vim.schedule(function()
+        local ok, api = pcall(require, 'nvim-tree.api')
+        if ok and api.tree.is_visible() then pcall(api.tree.reload) end
+      end)
+    end,
+  })
+end
+
 -- VS Code style selection in the tree: a full-row background instead of just the cursor.
 -- nvim-tree maps its window's CursorLine to NvimTreeCursorLine, so overriding that group
 -- affects the sidebar only. It defines the group with `:hi def`, so this definition wins;
@@ -1392,6 +1416,9 @@ vim.api.nvim_create_autocmd('TabEnter', {
 -- you never opened in the editor are unlisted again right after.
 ---------------------------------------------------------------------------
 local DvTabs = setmetatable({}, { __mode = 'k' }) -- [view] = { list = { {key,label,file,kept} } }
+-- the review's empty state (no change open): a home page over the panes,
+-- the file list stays active; set with the editor's home page (section 7)
+local dv_home_show, dv_home_hide
 
 local function dv_entry_key(f)
   if f.commit and f.commit.hash then return f.commit.hash .. ':' .. f.path end
@@ -1468,6 +1495,7 @@ local function dv_track(view)
   dv_tabs(view).hooked = true
   if view.cur_entry then dv_add_tab(view, view.cur_entry) end
   view.emitter:on('file_open_post', function(_, f)
+    if dv_home_hide then pcall(dv_home_hide, view) end -- a change is open again
     pcall(dv_add_tab, view, f)
     -- after the open finished: opened into the diff (Enter, <Space>gd from
     -- the file) keeps the tab, opened from the list (Tab) stays passing
@@ -1521,7 +1549,9 @@ local function dv_tab_select(i)
   end
 end
 
----Remove tab `i`; the one shown moves to a neighbour, the last closes the review.
+---Remove tab `i`; the one shown moves to a neighbour. After the last one the
+---review stays open with nothing shown: empty panes under a home page, the
+---file list still there to pick the next change from (q closes the review).
 local function dv_tab_close(i)
   local view = dv_current()
   local t = view and DvTabs[view]
@@ -1529,7 +1559,16 @@ local function dv_tab_close(i)
   if not e then return end
   local shown = view.cur_entry and dv_entry_key(view.cur_entry) == e.key
   table.remove(t.list, i)
-  if #t.list == 0 then return vim.cmd.DiffviewClose() end
+  if #t.list == 0 then
+    pcall(function()
+      view.cur_layout:detach_files() -- diffview's own empty state (file_safeguard)
+      view.cur_layout:open_null()
+      view.nulled = true
+    end)
+    if dv_home_show then pcall(dv_home_show, view) end
+    pcall(function() view.panel:focus() end) -- the list is what there is to use now
+    return vim.cmd.redrawtabline()
+  end
   if shown then dv_tab_select(math.min(i, #t.list)) end
   vim.cmd.redrawtabline()
 end
@@ -2193,6 +2232,234 @@ end
 -- a click on a buffer-line tab
 function _G.BufTablineClick(bufnr) show_buf(bufnr) end
 
+---------------------------------------------------------------------------
+-- 7a. Home page: what the editor shows when no file is open -- after the last
+--     tab is closed, or at startup without a file -- and what the Diff tab
+--     shows when no change is open. The name in block letters, Neovim
+--     version, plugins and startup time, the project and branch, and the
+--     keys to get going; centred, redrawn on resize. Not an editor: no
+--     numbers, no caret, no ~, not editable. The file tree (and the diff
+--     view's file list) stay where they are and work as usual; opening a
+--     file replaces the page.
+---------------------------------------------------------------------------
+local HOME_NS = vim.api.nvim_create_namespace('devops-home')
+
+-- "devops" in the ANSI Shadow figlet style, letter by letter
+local HOME_LETTERS = {
+  d = { '██████╗ ', '██╔══██╗', '██║  ██║', '██║  ██║', '██████╔╝', '╚═════╝ ' },
+  e = { '███████╗', '██╔════╝', '█████╗  ', '██╔══╝  ', '███████╗', '╚══════╝' },
+  v = { '██╗   ██╗', '██║   ██║', '██║   ██║', '╚██╗ ██╔╝', ' ╚████╔╝ ', '  ╚═══╝  ' },
+  o = { ' ██████╗ ', '██╔═══██╗', '██║   ██║', '██║   ██║', '╚██████╔╝', ' ╚═════╝ ' },
+  p = { '██████╗ ', '██╔══██╗', '██████╔╝', '██╔═══╝ ', '██║     ', '╚═╝     ' },
+  s = { '███████╗', '██╔════╝', '███████╗', '╚════██║', '███████║', '╚══════╝' },
+}
+local HOME_TITLE = {}
+for row = 1, 6 do
+  local line = ''
+  for _, ch in ipairs({ 'd', 'e', 'v', 'o', 'p', 's' }) do line = line .. HOME_LETTERS[ch][row] end
+  HOME_TITLE[row] = line
+end
+
+local function home_hl_apply()
+  local p = require('catppuccin.palettes').get_palette('frappe')
+  local set = function(n, s) vim.api.nvim_set_hl(0, n, s) end
+  set('DevopsHomeTitle', { fg = p.blue, bold = true })
+  set('DevopsHomeTitleDiff', { fg = p.yellow, bold = true })
+  set('DevopsHomeKey', { fg = p.blue, bold = true })
+  set('DevopsHomeKeyDiff', { fg = p.yellow, bold = true })
+  set('DevopsHomeText', { fg = p.text })
+  set('DevopsHomeMuted', { fg = p.overlay1 })
+end
+home_hl_apply()
+vim.api.nvim_create_autocmd('ColorScheme', { callback = home_hl_apply })
+
+local home_ready_ms -- set at VimEnter
+local function home_info()
+  local v = vim.version()
+  local ok, plugins = pcall(vim.pack.get, nil, { info = false })
+  local parts = { ('Neovim %d.%d.%d'):format(v.major, v.minor, v.patch) }
+  if ok and type(plugins) == 'table' then parts[#parts + 1] = #plugins .. ' plugins' end
+  if home_ready_ms then parts[#parts + 1] = ('ready in %d ms'):format(home_ready_ms) end
+  return table.concat(parts, ' · ')
+end
+
+---Lines for a home page: { { {text, hl}, … }, … }
+local function home_content(kind, width, view)
+  local diff = kind == 'diff'
+  local accent = diff and 'Diff' or ''
+  local block = {}
+  local function line(...) block[#block + 1] = { ... } end
+  if width >= vim.fn.strdisplaywidth(HOME_TITLE[1]) + 4 then
+    for _, l in ipairs(HOME_TITLE) do line({ l, 'DevopsHomeTitle' .. accent }) end
+  else
+    line({ 'devops', 'DevopsHomeTitle' .. accent })
+  end
+  line()
+  if diff then
+    local f = view and view.files
+    local parts = {}
+    if f and f.working then
+      if #f.conflicting > 0 then parts[#parts + 1] = #f.conflicting .. ' conflicts' end
+      parts[#parts + 1] = #f.working .. (#f.working == 1 and ' change' or ' changes')
+      if #f.staged > 0 then parts[#parts + 1] = #f.staged .. ' staged' end
+    end
+    line({ 'Review' .. (#parts > 0 and (' · ' .. table.concat(parts, ' · ')) or ''), 'DevopsHomeText' })
+    line({ 'Pick a change from the list to open it', 'DevopsHomeMuted' })
+  else
+    local where = vim.fn.fnamemodify(vim.fn.getcwd(), ':~')
+    local head = vim.trim(vim.fn.system({ 'git', '-C', vim.fn.getcwd(), 'branch', '--show-current' }))
+    if vim.v.shell_error == 0 and head ~= '' then where = where .. '  ' .. head end
+    line({ where, 'DevopsHomeText' })
+    line({ home_info(), 'DevopsHomeMuted' })
+  end
+  line()
+  local keys = diff and {
+    { 'Enter', 'Open the change' },
+    { 'Tab', 'Next change in the list' },
+    { 'Space g d', 'Back to the editor' },
+    { 'q', 'Close the review' },
+  } or {
+    { 'Cmd+P', 'Find file' },
+    { 'Cmd+R', 'Recent projects' },
+    { 'Cmd+Shift+F', 'Search in files' },
+    { 'Space g d', 'Review changes' },
+    { 'Space', 'All keys' },
+    { 'Space ,', 'Settings' },
+    { 'Cmd+B', 'File tree' },
+  }
+  local kw, dw = 0, 0
+  for _, k in ipairs(keys) do
+    kw = math.max(kw, vim.fn.strdisplaywidth(k[1]))
+    dw = math.max(dw, vim.fn.strdisplaywidth(k[2]))
+  end
+  for _, k in ipairs(keys) do
+    line({ (' '):rep(kw - vim.fn.strdisplaywidth(k[1])) .. k[1], 'DevopsHomeKey' .. accent },
+      { '   ' .. k[2] .. (' '):rep(dw - vim.fn.strdisplaywidth(k[2])), 'DevopsHomeMuted' })
+  end
+  return block
+end
+
+---Fill `buf` with the page, centred for a `width` x `height` area.
+local function home_fill(buf, kind, width, height, view)
+  local block = home_content(kind, width, view)
+  local lines, marks = {}, {}
+  local top = math.max(math.floor((height - #block) / 2), 0)
+  for _ = 1, top do lines[#lines + 1] = '' end
+  for _, segs in ipairs(block) do
+    local w = 0
+    for _, s in ipairs(segs) do w = w + vim.fn.strdisplaywidth(s[1]) end
+    local line = (' '):rep(math.max(math.floor((width - w) / 2), 0))
+    for _, s in ipairs(segs) do
+      marks[#marks + 1] = { #lines, #line, #line + #s[1], s[2] }
+      line = line .. s[1]
+    end
+    lines[#lines + 1] = line
+  end
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].modified = false
+  vim.api.nvim_buf_clear_namespace(buf, HOME_NS, 0, -1)
+  for _, m in ipairs(marks) do
+    vim.api.nvim_buf_set_extmark(buf, HOME_NS, m[1], m[2], { end_col = m[3], hl_group = m[4] })
+  end
+end
+
+local function home_buf()
+  local buf = vim.api.nvim_create_buf(false, true)
+  -- buftype '' on purpose: nvim-tree's window picker skips 'nofile' windows
+  -- and would open files in a new split instead of in place of the page
+  vim.bo[buf].buftype = ''
+  vim.bo[buf].bufhidden = 'wipe'
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].filetype = 'devopshome'
+  return buf
+end
+
+local function home_winopts(w)
+  for opt, val in pairs({ number = false, relativenumber = false, signcolumn = 'no',
+    cursorline = false, list = false, foldcolumn = '0', spell = false }) do
+    vim.api.nvim_set_option_value(opt, val, { scope = 'local', win = w })
+  end
+  vim.api.nvim_win_call(w, function() vim.opt_local.fillchars:append({ eob = ' ' }) end)
+end
+
+---Show the editor's home page in window `w`.
+local function show_home(w)
+  if not (w and vim.api.nvim_win_is_valid(w)) then return end
+  local buf = home_buf()
+  vim.api.nvim_win_set_buf(w, buf)
+  home_winopts(w)
+  local info = vim.fn.getwininfo(w)[1]
+  home_fill(buf, 'editor', info.width - info.textoff, info.height)
+end
+CARETLESS.devopshome = true -- the page hides the caret like the tree
+
+-- the Diff tab's empty state: the same page, as a window over the panes
+local dv_home_wins = setmetatable({}, { __mode = 'k' }) -- [view] = float
+dv_home_hide = function(view)
+  local w = dv_home_wins[view]
+  dv_home_wins[view] = nil
+  if w and vim.api.nvim_win_is_valid(w) then pcall(vim.api.nvim_win_close, w, true) end
+end
+dv_home_show = function(view)
+  dv_home_hide(view)
+  local wins = (view.cur_layout and view.cur_layout.windows) or {}
+  local first, last = wins[1], wins[#wins]
+  if not (first and vim.api.nvim_win_is_valid(first.id) and vim.api.nvim_win_is_valid(last.id)) then return end
+  local p1, p2 = vim.fn.win_screenpos(first.id), vim.fn.win_screenpos(last.id)
+  local info = vim.fn.getwininfo(first.id)[1]
+  local width = p2[2] + vim.api.nvim_win_get_width(last.id) - p1[2]
+  local buf = home_buf()
+  vim.bo[buf].filetype = 'devopshome'
+  local w = vim.api.nvim_open_win(buf, false, {
+    relative = 'win', win = first.id, row = 0, col = 0, width = width, height = info.height,
+    focusable = false, zindex = 40, style = 'minimal', noautocmd = true,
+  })
+  vim.api.nvim_set_option_value('winhighlight', 'Normal:Normal,NormalFloat:Normal', { scope = 'local', win = w })
+  home_winopts(w)
+  home_fill(buf, 'diff', width, info.height, view)
+  dv_home_wins[view] = w
+end
+vim.api.nvim_create_autocmd('User', {
+  pattern = 'DiffviewViewClosed',
+  callback = function()
+    for view in pairs(dv_home_wins) do pcall(dv_home_hide, view) end
+  end,
+})
+
+-- keep pages centred when windows change size
+vim.api.nvim_create_autocmd({ 'WinResized', 'VimResized' }, {
+  callback = function()
+    for _, w in ipairs(vim.api.nvim_list_wins()) do
+      local b = vim.api.nvim_win_get_buf(w)
+      if vim.bo[b].filetype == 'devopshome' and vim.api.nvim_win_get_config(w).relative == '' then
+        local info = vim.fn.getwininfo(w)[1]
+        pcall(home_fill, b, 'editor', info.width - info.textoff, info.height)
+      end
+    end
+    for view, _ in pairs(dv_home_wins) do pcall(dv_home_show, view) end
+  end,
+})
+
+-- startup without a file: the page instead of an empty [No Name] buffer
+vim.api.nvim_create_autocmd('VimEnter', {
+  callback = function()
+    home_ready_ms = math.floor((vim.uv.hrtime() - INIT_START) / 1e6)
+    vim.schedule(function()
+      local w = main_win()
+      if not w then return end
+      local b = vim.api.nvim_win_get_buf(w)
+      local named = vim.tbl_filter(function(x) return vim.api.nvim_buf_get_name(x) ~= '' end, listed_bufs())
+      if #named == 0 and vim.api.nvim_buf_get_name(b) == '' and not vim.bo[b].modified
+        and vim.api.nvim_buf_line_count(b) == 1 and vim.api.nvim_buf_get_lines(b, 0, 1, false)[1] == '' then
+        show_home(w)
+        if vim.api.nvim_buf_is_valid(b) and not vim.bo[b].modified then pcall(vim.cmd.bwipeout, b) end
+      end
+    end)
+  end,
+})
+
 ---Close buffer `b` (a file tab): windows showing it switch to the
 ---neighbouring tab first, so the layout stays. Refuses with unsaved changes,
 ---and while the file is open in the diff view (its working-tree pane).
@@ -2214,9 +2481,11 @@ local function close_buffer(b)
   for i, x in ipairs(list) do if x == b then idx = i end end
   local next_buf = list[idx - 1] or list[idx + 1]
   for _, w in ipairs(wins) do
-    vim.api.nvim_win_call(w, function()
-      if next_buf then vim.cmd.buffer(next_buf) else vim.cmd.enew() end
-    end)
+    if next_buf then
+      vim.api.nvim_win_call(w, function() vim.cmd.buffer(next_buf) end)
+    else
+      show_home(w) -- the last tab: the home page, not an empty buffer
+    end
   end
   pcall(vim.cmd.bdelete, b)
 end
@@ -2261,7 +2530,7 @@ do
   local SPECIAL = {
     NvimTree = 'File tree', DiffviewFiles = 'Changes', DiffviewFileHistory = 'History',
     help = 'Help', ['fzf'] = 'Picker', checkhealth = 'Health', mason = 'Mason',
-    devopsdiffhome = 'Diff',
+    devopsdiffhome = 'Diff', devopshome = 'Home',
   }
 
   local function hl_apply()
@@ -2375,7 +2644,11 @@ do
     local name = SPECIAL[ft]
     if not name then
       name = vim.api.nvim_buf_get_name(buf)
-      name = name == '' and '[No Name]' or vim.fn.fnamemodify(name, ':~:.')
+      if name:find('^diffview://null') then
+        name = 'Review' -- an empty diff pane (nothing open in the review)
+      else
+        name = name == '' and '[No Name]' or vim.fn.fnamemodify(name, ':~:.')
+      end
     end
     add('DevopsStFile', ' ')
     parts[#parts + 1] = PATH
