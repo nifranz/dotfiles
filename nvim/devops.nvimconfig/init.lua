@@ -347,13 +347,53 @@ local function dv_hunk_jump(key)
 end
 
 ---Panel keymaps: q closes the view; the open keys focus the opened diff.
+---<Space>b in the review: the same rule as the file tree (section 8) --
+---focus the file list, hide it only while it has focus. diffview's own
+---<leader>b toggles it from anywhere.
+local function dv_sidebar_key()
+  return { 'n', '<leader>b', function() _G.DevopsSidebarToggle() end, { desc = 'Focus / hide the file list' } }
+end
+
 local function dv_panel_keys()
   local focus = require('diffview.actions').focus_entry
-  local keys = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } }
+  local keys = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } }, dv_sidebar_key() }
   for _, lhs in ipairs({ '<cr>', 'o', 'l', '<2-LeftMouse>' }) do -- diffview's own spellings
     keys[#keys + 1] = { 'n', lhs, focus, { desc = 'Open the diff and focus it' } }
   end
   return keys
+end
+
+-- The review's file lists are lists, not text: Vim's editing keys (insert,
+-- change, delete, put, undo, visual mode, ...) do nothing there instead of
+-- failing with "E21: Cannot make changes" or opening insert mode. diffview's
+-- own keys win: a key it maps (s stage, X discard, o open, i list style, ...)
+-- keeps its action, and its longer keys (dX) still work after a no-op prefix.
+do
+  local EDIT_KEYS = {
+    'i', 'I', 'a', 'A', 'o', 'O', 's', 'S', 'c', 'C', 'x', 'X', 'd', 'D', 'p', 'P',
+    'r', 'R', 'u', 'U', 'J', '~', '.', '<', '>', '=', 'v', 'V', 'Q', '&',
+    '<C-v>', '<C-r>', '<C-a>', '<C-x>', '<Del>', '<Insert>',
+    'gu', 'gU', 'g~', 'gJ', 'gp', 'gP', 'gi', 'gI', 'gv', 'gQ', 'g&',
+    -- whole commands next to diffview's dX: resolved at once, no key wait
+    'dd', 'dw', 'cc', 'cw', '>>', '<<',
+  }
+  vim.api.nvim_create_autocmd('FileType', {
+    pattern = { 'DiffviewFiles', 'DiffviewFileHistory' },
+    callback = function(args)
+      -- after diffview has mapped its keys for this buffer
+      vim.schedule(function()
+        if not vim.api.nvim_buf_is_valid(args.buf) then return end
+        vim.api.nvim_buf_call(args.buf, function()
+          for _, k in ipairs(EDIT_KEYS) do
+            local m = vim.fn.maparg(k, 'n', false, true)
+            if m.buffer ~= 1 then
+              vim.keymap.set('n', k, '<Nop>', { buffer = args.buf, desc = 'Nothing (a list, not text)' })
+            end
+          end
+        end)
+      end)
+    end,
+  })
 end
 
 -- Diffview loads on first use, not at startup (about 5 ms saved): dv_load()
@@ -390,6 +430,7 @@ local function dv_load()
       { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } },
       { 'n', '<tab>', dv_hunk_jump(']c'), { desc = 'Next change in this file' } },
       { 'n', '<s-tab>', dv_hunk_jump('[c'), { desc = 'Previous change in this file' } },
+      dv_sidebar_key(),
     },
     -- opening a file from a panel moves focus to its diff (focus_entry);
     -- folders still just fold/unfold. <tab>/<s-tab> keep focus in the panel.
@@ -634,10 +675,45 @@ do
       comp:ln()
     end
 
+    -- lines in a file on disk (git has no numbers for untracked files),
+    -- cached by size and mtime; nil for binaries and very large files
+    local line_cache = {}
+    local function file_lines(path)
+      local st = path and vim.uv.fs_stat(path)
+      if not (st and st.type == 'file') or st.size > 8 * 1024 * 1024 then return nil end
+      local key = path .. ':' .. st.size .. ':' .. st.mtime.sec .. '.' .. st.mtime.nsec
+      if line_cache[path] and line_cache[path].key == key then return line_cache[path].n end
+      local fd = io.open(path, 'rb')
+      if not fd then return nil end
+      local data = fd:read('*a') or ''
+      fd:close()
+      local n
+      if not data:find('\0', 1, true) then
+        n = select(2, data:gsub('\n', ''))
+        if #data > 0 and data:sub(-1) ~= '\n' then n = n + 1 end
+      end
+      line_cache[path] = { key = key, n = n }
+      return n
+    end
+
+    -- git's "?" (untracked) reads as U, like the file tree and VS Code
+    local function shown_status(s) return s == '?' and 'U' or s end
+
     local function render_file(comp, width, show_path, depth)
       local file = comp.context
       local right = {}
-      if file.stats then
+      -- a new file: its length as added lines; a deleted one: as removed
+      local whole
+      if file.status == 'A' or file.status == '?' then
+        local n = file.stats and file.stats.additions or (file.status == '?' and file_lines(file.absolute_path))
+        if n then whole = { '+' .. n, 'DiffviewFilePanelInsertions' } end
+      elseif file.status == 'D' and file.stats and file.stats.deletions then
+        whole = { '-' .. tostring(file.stats.deletions), 'DiffviewFilePanelDeletions' }
+      end
+      if whole then
+        right[#right + 1] = whole
+        right[#right + 1] = { ' ' }
+      elseif file.stats then
         if file.stats.additions then
           right[#right + 1] = { '+' .. file.stats.additions, 'DiffviewFilePanelInsertions' }
           right[#right + 1] = { ' ' }
@@ -653,7 +729,7 @@ do
       if file.kind == 'conflicting' and not (file.stats and file.stats.conflicts) then
         right[#right + 1] = { '! ', 'DiffviewFilePanelConflicts' }
       end
-      right[#right + 1] = { file.status, hl.get_git_hl(file.status) }
+      right[#right + 1] = { shown_status(file.status), hl.get_git_hl(file.status) }
       local icon, icon_hl = hl.get_file_icon(file.basename, file.extension)
       -- nvim-tree's layout: a file's icon 2 past its depth's arrow column,
       -- in line with the icons of folders at the same level
@@ -666,7 +742,7 @@ do
 
     local function dir_status(ctx, tree_options)
       local fs = tree_options.folder_statuses
-      if fs == 'always' or (fs == 'only_folded' and ctx.collapsed) then return ctx.status end
+      if fs == 'always' or (fs == 'only_folded' and ctx.collapsed) then return shown_status(ctx.status) end
       return ' '
     end
 
@@ -816,6 +892,37 @@ do
           vim.api.nvim_win_set_cursor(main.id, cur)
         end)
       end
+    end
+  end
+
+  -- Divergence 8: a file that is new (added, untracked) or deleted has only
+  -- one side worth showing; diffview still splits it beside an empty pane.
+  -- Give such entries diffview's own one-window layout (Diff1) holding the
+  -- side that exists -- the new file, or the deleted file's last version --
+  -- without diff mode / scroll binding. Its tab says which (red / green,
+  -- "(deleted)", section 7).
+  local ok_fe, fe_mod = pcall(require, 'diffview.scene.file_entry')
+  local ok_d1, d1_mod = pcall(require, 'diffview.scene.layouts.diff_1')
+  local ok_d2, d2_mod = pcall(require, 'diffview.scene.layouts.diff_2')
+  if ok_fe and ok_d1 and ok_d2 and fe_mod.FileEntry and fe_mod.FileEntry.with_layout then
+    local FE, Diff1, Diff2 = fe_mod.FileEntry, d1_mod.Diff1, d2_mod.Diff2
+    local orig_wl = FE.with_layout
+    FE.with_layout = function(layout_class, opt)
+      local entry = orig_wl(layout_class, opt)
+      local st = opt and opt.status
+      if not (st == 'A' or st == '?' or st == 'D') then return entry end
+      pcall(function() -- anything unexpected keeps diffview's split
+        local lay = entry.layout
+        if not (lay and lay:instanceof(Diff2)) then return end
+        local file = st == 'D' and lay.a.file or lay.b.file
+        file.nulled = false
+        file.winopts = vim.tbl_extend('force', file.winopts or {}, {
+          diff = false, scrollbind = false, cursorbind = false,
+          foldmethod = 'manual', foldcolumn = '0', foldenable = false,
+        })
+        entry.layout = Diff1({ b = file })
+      end)
+      return entry
     end
   end
 
@@ -1427,6 +1534,7 @@ end
 
 local function dv_entry_label(f)
   local name = vim.fn.fnamemodify(f.path, ':t')
+  if f.status == 'D' then name = name .. ' (deleted)' end
   if f.commit and f.commit.hash then return name .. ' @' .. f.commit.hash:sub(1, 7) end
   if f.kind == 'staged' then return name .. ' (staged)' end
   if f.kind == 'conflicting' then return name .. ' (conflict)' end
@@ -2055,6 +2163,15 @@ end
 -- everywhere. The Diff tab's groups carry a "Diff" suffix.
 local function bar_hl_apply()
   local p = require('catppuccin.palettes').get_palette('frappe')
+  ---`a` blended into `b` at `t` (0..1), both '#rrggbb'
+  local function mix(a, b, t)
+    local out = '#'
+    for i = 2, 6, 2 do
+      local x, y = tonumber(a:sub(i, i + 1), 16), tonumber(b:sub(i, i + 1), 16)
+      out = out .. ('%02x'):format(math.floor(x * t + y * (1 - t) + 0.5))
+    end
+    return out
+  end
   for suffix, accent in pairs({ [''] = p.blue, Diff = p.yellow }) do
     local function set(name, spec) vim.api.nvim_set_hl(0, name .. suffix, spec) end
     -- the rule under the bar, drawn in the spacer row below it (see below)
@@ -2067,6 +2184,15 @@ local function bar_hl_apply()
     set('DevopsTabPreview', { bg = p.mantle, fg = p.overlay1, italic = true })
     set('DevopsTabSelPreview', { bg = accent, fg = p.crust, bold = true, italic = true })
     set('DevopsTabMore', { bg = p.crust, fg = accent })
+    -- review tabs of new (green) and deleted (red) files: the colour as the
+    -- background -- full when shown, a dim tint otherwise
+    for kind, c in pairs({ Add = p.green, Del = p.red }) do
+      local tint = mix(c, p.mantle, 0.3)
+      set('DevopsTab' .. kind, { bg = tint, fg = p.text })
+      set('DevopsTabPreview' .. kind, { bg = tint, fg = p.text, italic = true })
+      set('DevopsTabSel' .. kind, { bg = c, fg = p.crust, bold = true })
+      set('DevopsTabSelPreview' .. kind, { bg = c, fg = p.crust, bold = true, italic = true })
+    end
   end
   -- the Diff / History block seen from the editor: its label in the diff accent
   vim.api.nvim_set_hl(0, 'DevopsTabDiffLabel', { bg = p.mantle, fg = p.yellow })
@@ -2092,12 +2218,13 @@ function _G.BufTabline()
   local tabs, sel = {}, 1
   ---One tab: `id` goes to the click / close handlers (a buffer number in
   ---the editor, a position in the review); `preview` draws it in italics.
-  local function add_tab(i, label, is_cur, id, click, close, mod, preview)
+  ---`tone` 'Add' / 'Del' colours a review tab of a new / deleted file.
+  local function add_tab(i, label, is_cur, id, click, close, mod, preview, tone)
     local text = (i <= 9 and (i .. ' ') or '') .. label
     local w = vim.fn.strdisplaywidth(text) + 2 -- 2: ' ×' / ' ●'
     local pad = math.max(TAB_MIN - w, 2)
     local l, r = math.floor(pad / 2), pad - math.floor(pad / 2)
-    local hl = (is_cur and 'DevopsTabSel' or 'DevopsTab') .. (preview and 'Preview' or '')
+    local hl = (is_cur and 'DevopsTabSel' or 'DevopsTab') .. (preview and 'Preview' or '') .. (tone or '')
     local btn = mod and ((is_cur and '' or '%#DevopsTabMod#') .. '●%#' .. hl .. '#') or '×'
     tabs[#tabs + 1] = {
       w = w + pad,
@@ -2113,7 +2240,9 @@ function _G.BufTabline()
     local list = (view and DvTabs[view] and DvTabs[view].list) or {}
     local shown = view and view.cur_entry and dv_entry_key(view.cur_entry)
     for i, e in ipairs(list) do
-      add_tab(i, e.label, e.key == shown, i, 'DevopsDiffTabClick', 'DevopsDiffTabClose', false, not e.kept)
+      local st = e.file and e.file.status
+      local tone = (st == 'A' or st == '?') and 'Add' or st == 'D' and 'Del' or nil
+      add_tab(i, e.label, e.key == shown, i, 'DevopsDiffTabClick', 'DevopsDiffTabClose', false, not e.kept, tone)
     end
   else
     for i, b in ipairs(listed_bufs()) do
@@ -2769,6 +2898,7 @@ local function sidebar_toggle()
     api.tree.open() -- opens if closed, otherwise just moves focus there (current file revealed)
   end
 end
+_G.DevopsSidebarToggle = sidebar_toggle -- the review's <Space>b (section 6)
 
 -- Typed :q quits Neovim from any window -- file tree, diffview panels and
 -- panes, help, editor splits -- instead of closing just that window. A

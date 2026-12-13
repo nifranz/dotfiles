@@ -49,7 +49,7 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 |---|---|
 | Cmd+1…9 | Go to buffer N (numbers shown in the top bar; click a tab to switch, `+` for a new buffer) |
 | Cmd+W / Cmd+S | Close buffer / save |
-| Cmd+B / `<Space>b` | Sidebar: opens + focuses the file tree; closes it only when focus is already there (in a diff view `<Space>b` is diffview's own file-panel toggle) |
+| Cmd+B / `<Space>b` | Sidebar: opens + focuses the file tree; closes it only when focus is already there (in a diff view the same rule applies to its file list) |
 | Cmd+Shift+E / Cmd+Shift+G | Focus file tree / git changes |
 | Cmd+P | Find file |
 | Cmd+R | Recent projects picker (a bare `nvim` starts on the home page, which lists them: `1`–`5` open one) |
@@ -81,7 +81,7 @@ startup but stays empty until you first enter it: only then does Diffview load a
 review in its place, so it costs nothing at startup. Closing the review (`q`) leaves the empty
 `Diff` tab again. At most one view per repo — from the editor the key
 opens or focuses it, inside it the same key takes you back to the editor, and asking for the
-other kind (history vs working diff) replaces it instead of spawning more tabs. The file list is laid out like VS Code's: indented exactly like the file tree (both side panels line up), icon and file name, with the `+added -removed` counts and the status letter (`M`, `A`, `D`, `?` …) at the right edge; like the tree it has no caret and no `~` below its last entry. The panel lists Staged changes above Changes,
+other kind (history vs working diff) replaces it instead of spawning more tabs. The file list is laid out like VS Code's: indented exactly like the file tree (both side panels line up), icon and file name, with the `+added -removed` counts and the status letter (`M`, `A`, `D`, `U` untracked …) at the right edge — a new file counts its length as `+lines`, a deleted one as `-lines`; like the tree it has no caret and no `~` below its last entry, and Vim's editing keys (insert, change, delete, put, undo, visual mode) do nothing there — diffview's own keys (`s` stage, `X` discard, `i` list style …) keep working. A new (added, untracked) or deleted file opens in a single pane — the new file, or the deleted file's last version — instead of a split beside an empty side; its review tab is green (new) or red (deleted, labelled `name (deleted)`). The panel lists Staged changes above Changes,
 and navigation follows that order — `j`/`k`, the arrow keys and `<Tab>` all move staged-first,
 so crossing the section border goes the way the list reads. Files are always shown in full —
 unchanged regions are never folded. Where a line exists on only one side, Neovim's
