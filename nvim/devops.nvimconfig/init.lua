@@ -1077,6 +1077,140 @@ do
 end
 
 ---------------------------------------------------------------------------
+-- Scroll sync for the side-by-side pair (neovim#18883). Native scrollbind
+-- propagation is delta-based off the FOCUSED window (do_check_scrollbind):
+-- a wheel scroll restores curwin to the focused window before its exit
+-- cleanup, so movement on the UNFOCUSED pane -- vertical or horizontal --
+-- is invisible to it and the panes drift apart mid-review. WinScrolled is
+-- state-based instead (every window's topline AND leftcol against a
+-- snapshot) and fires after the scrolled command, so the handler re-syncs
+-- from the scrolled window. Vertical drift rides diffview's own net-zero
+-- <c-e><c-y> primitive (layout.lua sync_scroll): the win_call curwin switch
+-- makes check_scrollbind's 'j' branch run diff_set_topline, the one
+-- cross-buffer topline mapping that keeps hunks aligned (the two panes are
+-- different buffers). Horizontal drift is moved with native zl/zh on the
+-- partner by exactly the drift: set_leftcol keeps its cursor on-screen, so
+-- the normal_cmd loop's validate_cursor never stomps leftcol back (a raw
+-- winrestview leaves the cursor off-screen, gets stomped to the cursor, and
+-- check_scrollbind then drags the scrolled pane back to the stale value).
+-- The handler also defuses two native traps:
+-- check_scrollbind copies the scrolled window's leftcol onto the partner
+-- on ANY vertical move (scrollopt has 'h'), which is what zeroed the
+-- horizontal position -- keeping both leftcols in sync here makes that
+-- copy a no-op; and the trick leaves the unfocused pane in the statics'
+-- old_curwin, so the NEXT wheel's exit cleanup would re-anchor it to the
+-- focused topline and swallow the notch -- toggling 'scrollbind' on the
+-- focused window re-baselines the statics (did_set_scrollbind runs
+-- do_check_scrollbind(false), a pure snapshot). Acts only on exactly-two-
+-- window pairs that actually drifted; the synced landing zone is a no-op,
+-- so the events a sync provokes cannot ping-pong. Every step pcall-guarded.
+---------------------------------------------------------------------------
+do
+  local busy = false
+  local PRIMITIVE =
+    vim.api.nvim_replace_termcodes('<c-e><c-y>', true, true, true)
+
+  ---The two file windows of the pair the scrolled window belongs to, else
+  ---nil. Same shape as the hatch block's wins_of: real diff windows, never
+  ---the null buffer or panels; exactly two means a diff2 layout.
+  local function pair_of(scrolled)
+    local lib = dv_lib()
+    if not lib then return nil end
+    for _, view in ipairs(lib.views or {}) do
+      local pair, hit = {}, false
+      for _, w in ipairs((view.cur_layout and view.cur_layout.windows) or {}) do
+        local ok, id = pcall(function()
+          if not vim.api.nvim_win_is_valid(w.id) then return nil end
+          local buf = vim.api.nvim_win_get_buf(w.id)
+          local nm = vim.api.nvim_buf_get_name(buf)
+          if vim.wo[w.id].diff and nm ~= '' and nm ~= 'diffview://null'
+            and not nm:find('/panels/') then
+            return w.id
+          end
+        end)
+        if ok and id then
+          if id == scrolled then hit = true end
+          pair[#pair + 1] = id
+        end
+      end
+      if hit and #pair == 2 then return pair[1], pair[2] end
+    end
+  end
+
+  local function view(win)
+    local ok, v = pcall(vim.api.nvim_win_call, win, vim.fn.winsaveview)
+    if not ok or not v then return nil, nil end
+    return v.topline, v.leftcol
+  end
+
+  vim.api.nvim_create_autocmd('WinScrolled', {
+    desc = 'keep a two-window diff pair scroll-aligned when either pane scrolls',
+    callback = function(args)
+      if busy then return end
+      local win = tonumber(args.match)
+      if not win then return end
+      local a, b = pair_of(win)
+      if not a then return end
+      local ta, la = view(a)
+      local tb, lb = view(b)
+      if not ta or not tb or not la or not lb then return end
+      if ta == tb and la == lb then return end
+      busy = true
+      pcall(function()
+        if ta ~= tb then
+          -- Vertical drift: diffview's net-zero trick. The win_call curwin
+          -- switch makes check_scrollbind's 'j' branch map the topline
+          -- through the diff onto the partner (cross-buffer safe); the
+          -- focused pane is already synced natively, so this only runs for
+          -- unfocused scrolls.
+          vim.api.nvim_win_call(win, function()
+            vim.cmd('norm! ' .. PRIMITIVE)
+          end)
+        end
+        if la ~= lb then
+          -- Horizontal drift: move the partner by exactly the drift with
+          -- native zl/zh -- set_leftcol-based (normal.c nv_z), so the
+          -- partner's cursor stays on-screen and no validate_cursor stomp
+          -- can pull leftcol back; the command's exit cleanup copies the
+          -- new leftcol onto the scrolled pane as well (set_leftcol, a
+          -- no-op when already aligned). Re-read the partner first: the
+          -- vertical trick above may have moved it already (check_scrollbind
+          -- copies the mover's leftcol onto the partner on ANY vertical
+          -- move, scrollopt has 'h').
+          local src = (win == a) and la or lb
+          local dst = (win == a) and b or a
+          local _, dst_l = view(dst)
+          local d = src - (dst_l or ((dst == a) and la or lb))
+          if d > 0 then
+            vim.api.nvim_win_call(dst, function()
+              vim.cmd('norm! ' .. d .. 'zl')
+            end)
+          elseif d < 0 then
+            vim.api.nvim_win_call(dst, function()
+              vim.cmd('norm! ' .. (-d) .. 'zh')
+            end)
+          end
+        end
+        -- Re-baseline the scrollbind statics onto the focused window: the
+        -- trick leaves the unfocused pane in old_curwin, and the next
+        -- wheel's exit cleanup would then hit the 'j' branch and re-anchor
+        -- that pane to the focused topline, swallowing the notch. Toggling
+        -- 'scrollbind' runs did_set_scrollbind's do_check_scrollbind(false)
+        -- -- a pure snapshot, no movement.
+        local focus = vim.api.nvim_get_current_win()
+        if vim.api.nvim_win_is_valid(focus) and vim.wo[focus].scrollbind then
+          vim.api.nvim_win_call(focus, function()
+            vim.wo[focus].scrollbind = false
+            vim.wo[focus].scrollbind = true
+          end)
+        end
+      end)
+      busy = false
+    end,
+  })
+end
+
+---------------------------------------------------------------------------
 -- 7. Buffer line: numbered buffers at the top, matching Cmd+1..9
 ---------------------------------------------------------------------------
 local function listed_bufs()
