@@ -369,8 +369,11 @@ local function dv_load()
   file_panel = { win_config = { width = 34 } },
   view = {
     -- layouts stay at their defaults (diff2_horizontal = side by side)
-    default      = { disable_diagnostics = true, winbar_info = true },
-    file_history = { disable_diagnostics = true, winbar_info = true },
+    -- no winbar labels ("INDEX - …"): the first row of every window is the
+    -- empty spacer under the top bar (section 7); the review's tab says
+    -- what is compared (name / name (staged) / name @commit)
+    default      = { disable_diagnostics = true, winbar_info = false },
+    file_history = { disable_diagnostics = true, winbar_info = false },
   },
   keymaps = {
     -- diffview ships no close key; q is the VS Code habit
@@ -1871,11 +1874,10 @@ function _G.BufTabline()
         editors = editors + 1
         label = editors == 1 and 'Editor' or ('Editor ' .. editors)
       end
-      local close = view and ('%0@v:lua.DevopsDiffClose@×%X ') or ''
       local hl = tp == curtp and 'DevopsTabSel'
         or ((view or dv_is_home(tp)) and not in_diff and 'DevopsTabDiffLabel' or 'DevopsTab')
-      pages = pages .. '%#DevopsTabFill# %#' .. hl .. '#%' .. t .. 'T  ' .. label .. '  %T' .. close
-      pages_w = pages_w + vim.api.nvim_strwidth(label) + 5 + (view and 2 or 0)
+      pages = pages .. '%#DevopsTabFill# %#' .. hl .. '#%' .. t .. 'T  ' .. label .. '  %T'
+      pages_w = pages_w + vim.api.nvim_strwidth(label) + 5
     end
   end
 
@@ -1911,6 +1913,18 @@ end
 
 vim.o.showtabline = 2
 vim.o.tabline = '%!v:lua.BufTabline()'
+
+-- Breathing room under the bar: every window starts with an empty, see-
+-- through winbar row, so the bar's rule doesn't touch the first line below
+-- (a terminal can only add space in whole rows). Floating windows don't get
+-- it; diffview's own winbar labels are off for the same reason (setup above).
+vim.o.winbar = ' '
+local function spacer_hl_apply()
+  vim.api.nvim_set_hl(0, 'WinBar', {})
+  vim.api.nvim_set_hl(0, 'WinBarNC', {})
+end
+spacer_hl_apply()
+vim.api.nvim_create_autocmd('ColorScheme', { callback = spacer_hl_apply })
 
 -- First normal editing window (not the file tree or a floating window).
 local function main_win()
@@ -1970,17 +1984,6 @@ end
 
 -- a click on a tab's × / ●
 function _G.BufTablineClose(bufnr) close_buffer(bufnr) end
-
--- the × on the Diff block: close the review (from whichever tab)
-function _G.DevopsDiffClose()
-  local lib = dv_lib()
-  for _, v in ipairs((lib and lib.views) or {}) do
-    if v.tabpage and vim.api.nvim_tabpage_is_valid(v.tabpage) then
-      vim.api.nvim_set_current_tabpage(v.tabpage)
-      return vim.cmd.DiffviewClose()
-    end
-  end
-end
 
 local function close_buf()
   -- inside a view, closing means closing the whole view: it's one atomic unit
