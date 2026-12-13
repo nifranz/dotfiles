@@ -1249,22 +1249,103 @@ do
 end
 
 ---------------------------------------------------------------------------
--- 7. Buffer line: numbered buffers at the top, matching Cmd+1..9
+-- 7. Buffer line: numbered buffers at the top, matching Cmd+1..9, styled
+--    after herdr's tab bar: flat blocks on a dark bar, the current one filled
+--    blue, a + for a new buffer, a thin blue rule along the bottom (a coloured
+--    underline across every cell). While the tree or a panel has focus, the
+--    buffer last shown in an editor window stays marked. Tabs that don't fit
+--    scroll around the current one (‹ ›). With more than one tab page (the
+--    diff view opens one) small numbered blocks on the right switch between
+--    them.
 ---------------------------------------------------------------------------
 local function listed_bufs()
   return vim.tbl_map(function(b) return b.bufnr end, vim.fn.getbufinfo({ buflisted = 1 }))
 end
 
+local function bar_hl_apply()
+  local p = require('catppuccin.palettes').get_palette('frappe')
+  local function set(name, spec)
+    spec.underline, spec.sp = true, p.blue -- the thin rule under the whole bar
+    vim.api.nvim_set_hl(0, name, spec)
+  end
+  set('DevopsTabFill', { bg = p.crust, fg = p.overlay1 })
+  set('DevopsTab', { bg = p.mantle, fg = p.overlay1 })
+  set('DevopsTabMod', { bg = p.mantle, fg = p.peach })
+  set('DevopsTabSel', { bg = p.blue, fg = p.crust, bold = true })
+  set('DevopsTabMore', { bg = p.crust, fg = p.blue })
+end
+bar_hl_apply()
+vim.api.nvim_create_autocmd('ColorScheme', { callback = bar_hl_apply })
+
+-- the buffer the bar marks as current: the focused one, or while focus is in
+-- the tree / a panel / a float, the last one shown in an editor window
+local last_buf
+vim.api.nvim_create_autocmd('BufEnter', {
+  callback = function(args)
+    if vim.bo[args.buf].buflisted then last_buf = args.buf end
+  end,
+})
+
+local TAB_MIN = 8 -- cells; short names still get a clickable block
+
 function _G.BufTabline()
-  local s, cur = '', vim.api.nvim_get_current_buf()
+  local cur = vim.api.nvim_get_current_buf()
+  if not vim.bo[cur].buflisted then cur = last_buf end
+  local tabs, sel = {}, 1
   for i, b in ipairs(listed_bufs()) do
     local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
     if name == '' then name = '[No Name]' end
-    local mod = vim.bo[b].modified and ' ●' or ''
-    s = s .. (b == cur and '%#TabLineSel#' or '%#TabLine#')
-        .. '%' .. b .. '@v:lua.BufTablineClick@ ' .. (i <= 9 and (i .. ' ') or '') .. name .. mod .. ' %X'
+    local text = (i <= 9 and (i .. ' ') or '') .. name
+    local mod = vim.bo[b].modified
+    local w = vim.fn.strdisplaywidth(text) + (mod and 2 or 0)
+    local pad = math.max(TAB_MIN - w, 2)
+    local l, r = math.floor(pad / 2), pad - math.floor(pad / 2)
+    local hl = b == cur and 'DevopsTabSel' or 'DevopsTab'
+    local dot = mod and ((b == cur and '' or '%#DevopsTabMod#') .. ' ●%#' .. hl .. '#') or ''
+    tabs[#tabs + 1] = {
+      w = w + pad,
+      s = '%#' .. hl .. '#%' .. b .. '@v:lua.BufTablineClick@' .. (' '):rep(l)
+        .. text:gsub('%%', '%%%%') .. dot .. (' '):rep(r) .. '%X',
+    }
+    if b == cur then sel = #tabs end
   end
-  return s .. '%#TabLineFill#'
+
+  -- tab pages on the right, only while there is more than one
+  local pages, pages_w = '', 0
+  local n_pages = #vim.api.nvim_list_tabpages()
+  if n_pages > 1 then
+    local curtab = vim.fn.tabpagenr()
+    for t = 1, n_pages do
+      pages = pages .. '%#DevopsTabFill# %#' .. (t == curtab and 'DevopsTabSel' or 'DevopsTab')
+        .. '#%' .. t .. 'T  ' .. t .. '  %T'
+      pages_w = pages_w + 6
+    end
+  end
+
+  -- scroll: keep the current tab and as many neighbours as fit
+  local avail = vim.o.columns - 3 - pages_w -- 3 = ' + '
+  local lo, hi, used = sel, sel, (tabs[sel] and tabs[sel].w or 0)
+  while true do
+    local grew = false
+    for _, side in ipairs({ 1, -1 }) do
+      local j = side == 1 and hi + 1 or lo - 1
+      local t = tabs[j]
+      if t and used + 1 + t.w <= avail - 4 then -- 4: room for the ‹ › markers
+        used = used + 1 + t.w
+        if side == 1 then hi = j else lo = j end
+        grew = true
+      end
+    end
+    if not grew then break end
+  end
+  if #tabs <= 1 or (lo == 1 and hi == #tabs) then lo, hi = 1, #tabs end
+
+  local parts = {}
+  for j = lo, hi do parts[#parts + 1] = tabs[j].s end
+  return (lo > 1 and '%#DevopsTabMore# ‹' or '')
+    .. table.concat(parts, '%#DevopsTabFill# ')
+    .. (hi < #tabs and '%#DevopsTabMore#› ' or '')
+    .. '%#DevopsTabFill# %0@v:lua.BufTablineNew@+%X %#DevopsTabFill#%=' .. pages
 end
 
 function _G.BufTablineClick(bufnr)
@@ -1300,6 +1381,135 @@ local function close_buf()
   if vim.bo[b].modified then return vim.notify('Unsaved changes, :w first (or :bd!)', vim.log.levels.WARN) end
   if #listed_bufs() > 1 then vim.cmd.bprevious() else vim.cmd.enew() end
   pcall(vim.cmd.bdelete, b)
+end
+
+-- the + in the buffer line: a new empty buffer in the editor window
+function _G.BufTablineNew()
+  if dv_current() then return vim.notify(DV_BUSY, vim.log.levels.INFO) end
+  local w = main_win()
+  if w then vim.api.nvim_set_current_win(w) end
+  vim.cmd.enew()
+end
+
+---------------------------------------------------------------------------
+-- 7b. Status line, tmux style: one global bar at the bottom. Left: a mode
+--     block in the mode's colour, the project (cwd) name, the git branch with
+--     +added ~changed -removed lines; middle: the file; right: diagnostics,
+--     filetype, position, and a clock block in the mode colour, like tmux's
+--     status-right. Replaces Neovim's own "-- INSERT --" (showmode off).
+---------------------------------------------------------------------------
+do
+  local MODES = {
+    n = { 'NORMAL', 'Normal' }, i = { 'INSERT', 'Insert' }, v = { 'VISUAL', 'Visual' },
+    V = { 'V-LINE', 'Visual' }, ['\22'] = { 'V-BLOCK', 'Visual' }, s = { 'SELECT', 'Visual' },
+    S = { 'S-LINE', 'Visual' }, ['\19'] = { 'S-BLOCK', 'Visual' }, R = { 'REPLACE', 'Replace' },
+    c = { 'COMMAND', 'Command' }, r = { 'PROMPT', 'Command' }, ['!'] = { 'SHELL', 'Command' },
+    t = { 'TERMINAL', 'Terminal' },
+  }
+  -- what special windows are called instead of their buffer name
+  local SPECIAL = {
+    NvimTree = 'File tree', DiffviewFiles = 'Changes', DiffviewFileHistory = 'History',
+    help = 'Help', ['fzf'] = 'Picker', checkhealth = 'Health', mason = 'Mason',
+  }
+
+  local function hl_apply()
+    local p = require('catppuccin.palettes').get_palette('frappe')
+    local set = function(n, s) vim.api.nvim_set_hl(0, n, s) end
+    local kinds = { Normal = p.blue, Insert = p.green, Visual = p.mauve, Replace = p.red,
+      Command = p.peach, Terminal = p.teal }
+    for kind, c in pairs(kinds) do
+      set('DevopsSt' .. kind, { bg = c, fg = p.crust, bold = true })
+    end
+    set('DevopsStFill', { bg = p.mantle, fg = p.subtext0 })
+    set('StatusLine', { bg = p.mantle, fg = p.subtext0 })
+    set('StatusLineNC', { bg = p.mantle, fg = p.overlay0 })
+    set('DevopsStProj', { bg = p.surface0, fg = p.text, bold = true })
+    set('DevopsStGit', { bg = p.mantle, fg = p.subtext1 })
+    set('DevopsStAdd', { bg = p.mantle, fg = p.green })
+    set('DevopsStChg', { bg = p.mantle, fg = p.yellow })
+    set('DevopsStDel', { bg = p.mantle, fg = p.red })
+    set('DevopsStFile', { bg = p.mantle, fg = p.text })
+    set('DevopsStMod', { bg = p.mantle, fg = p.peach })
+    set('DevopsStErr', { bg = p.mantle, fg = p.red })
+    set('DevopsStWarn', { bg = p.mantle, fg = p.yellow })
+    set('DevopsStInfo', { bg = p.mantle, fg = p.sky })
+    set('DevopsStPos', { bg = p.surface0, fg = p.text })
+  end
+  hl_apply()
+  vim.api.nvim_create_autocmd('ColorScheme', { callback = hl_apply })
+
+  local function esc(s) return (s:gsub('%%', '%%%%')) end
+
+  -- Nerd Font glyphs, written as escapes so editors and diffs can't drop them
+  local GLYPH = {
+    branch = '\u{E725}', -- nf-dev-git_branch
+    lock = '\u{F023}',   -- nf-fa-lock
+    err = '\u{F057}',    -- nf-fa-times_circle
+    warn = '\u{F071}',   -- nf-fa-warning
+    info = '\u{F05A}',   -- nf-fa-info_circle
+  }
+
+  function _G.DevopsStatusline()
+    local win = vim.g.statusline_winid or vim.api.nvim_get_current_win()
+    if not vim.api.nvim_win_is_valid(win) then win = vim.api.nvim_get_current_win() end
+    local buf = vim.api.nvim_win_get_buf(win)
+    local mode = MODES[vim.api.nvim_get_mode().mode:sub(1, 1)] or MODES.n
+    local kind = '%#DevopsSt' .. mode[2] .. '#'
+
+    -- left: mode, project, git
+    local s = kind .. ' ' .. mode[1] .. ' '
+      .. '%#DevopsStProj# ' .. esc(vim.fn.fnamemodify(vim.fn.getcwd(), ':t')) .. ' '
+    local head = vim.b[buf].gitsigns_head
+    if head and head ~= '' then
+      s = s .. '%#DevopsStGit# ' .. GLYPH.branch .. ' ' .. esc(head)
+      local d = vim.b[buf].gitsigns_status_dict or {}
+      if (d.added or 0) > 0 then s = s .. ' %#DevopsStAdd#+' .. d.added end
+      if (d.changed or 0) > 0 then s = s .. ' %#DevopsStChg#~' .. d.changed end
+      if (d.removed or 0) > 0 then s = s .. ' %#DevopsStDel#-' .. d.removed end
+      s = s .. ' '
+    end
+
+    -- middle: the file (or what a special window is)
+    local ft = vim.bo[buf].filetype
+    local name = SPECIAL[ft]
+    if not name then
+      name = vim.api.nvim_buf_get_name(buf)
+      name = name == '' and '[No Name]' or vim.fn.fnamemodify(name, ':~:.')
+    end
+    s = s .. '%#DevopsStFile# %<' .. esc(name)
+    if vim.bo[buf].modified then s = s .. '%#DevopsStMod# ●' end
+    if vim.bo[buf].readonly or not vim.bo[buf].modifiable then
+      s = s .. '%#DevopsStFill# ' .. GLYPH.lock
+    end
+
+    -- right: diagnostics, filetype, position, clock
+    s = s .. '%#DevopsStFill#%='
+    local n = vim.diagnostic.count(buf)
+    local sev = vim.diagnostic.severity
+    if (n[sev.ERROR] or 0) > 0 then s = s .. '%#DevopsStErr# ' .. GLYPH.err .. ' ' .. n[sev.ERROR] .. ' ' end
+    if (n[sev.WARN] or 0) > 0 then s = s .. '%#DevopsStWarn# ' .. GLYPH.warn .. ' ' .. n[sev.WARN] .. ' ' end
+    local info = (n[sev.INFO] or 0) + (n[sev.HINT] or 0)
+    if info > 0 then s = s .. '%#DevopsStInfo# ' .. GLYPH.info .. ' ' .. info .. ' ' end
+    if ft ~= '' and not SPECIAL[ft] then s = s .. '%#DevopsStFill# ' .. esc(ft) .. ' ' end
+    return s .. '%#DevopsStPos# %l:%c  %p%% ' .. kind .. ' ' .. os.date('%H:%M') .. ' '
+  end
+
+  vim.o.laststatus = 3 -- one bar for all windows, like tmux's
+  vim.o.showmode = false
+  vim.o.statusline = '%!v:lua.DevopsStatusline()'
+
+  -- mode, git and diagnostics changes don't always redraw the bar by themselves
+  vim.api.nvim_create_autocmd({ 'ModeChanged', 'DiagnosticChanged' }, {
+    callback = function() vim.cmd.redrawstatus() end,
+  })
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'GitSignsUpdate',
+    callback = function() vim.cmd.redrawstatus() end,
+  })
+  -- the clock: redraw at the start of each minute, then every minute
+  local timer = vim.uv.new_timer()
+  timer:start((60 - tonumber(os.date('%S'))) * 1000, 60000,
+    vim.schedule_wrap(function() vim.cmd.redrawstatus() end))
 end
 
 ---------------------------------------------------------------------------
