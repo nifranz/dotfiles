@@ -473,6 +473,10 @@ do
         -- vim.wo would set the global value too.
         vim.api.nvim_set_option_value('virtualedit', 'all',
           { scope = 'local', win = self.id })
+        -- Scroll sync: diff panes run with 'scrolloff' 0, or scrolling past
+        -- a tall added/deleted block keeps throwing the view back into it
+        -- (see no_scrolloff in the WinScrolled block).
+        vim.api.nvim_set_option_value('scrolloff', 0, { scope = 'local', win = self.id })
         -- Divergence 4: re-point the DiffText entry per side -- a (old/
         -- index, left) removed characters red, b (new/worktree, right)
         -- added characters green. winhl arrives as the comma-joined string
@@ -1014,6 +1018,12 @@ end
 -- the next redraw scrolls leftcol to it. 'virtualedit=all' on the diff
 -- windows (apply_file_winopts above) covers the other half: without it, a
 -- cursor landing on a short or empty line drags leftcol to that line's end.
+-- Next to one-sided blocks (added/deleted lines, filler on the other side):
+-- a scroll inside the filler moves only topfill, so the event's topfill
+-- delta counts as vertical too; scrollbind's bookkeeping is re-anchored on
+-- the focused pane after every re-sync; and the panes run with 'scrolloff'
+-- 0. Without the last two, scrolling past a block taller than the window
+-- throws the view back into it on every notch.
 ---------------------------------------------------------------------------
 do
   local busy = false
@@ -1026,6 +1036,33 @@ do
     return v.topline, v.leftcol
   end
 
+  ---'scrolloff' 0 in the diff panes. Right above a one-sided block, a pane
+  ---shows a few real lines and then filler rows, so no cursor line there can
+  ---have 'scrolloff' lines below it; nvim validates the panes during the
+  ---re-sync and scrolls back into the block to satisfy 'scrolloff' -- past
+  ---a block taller than the window, on every notch: "thrown back, can't
+  ---scroll past it". Both panes need it (one is not enough, tested).
+  local function no_scrolloff(w)
+    if vim.api.nvim_win_is_valid(w) and vim.wo[w].diff then
+      vim.api.nvim_set_option_value('scrolloff', 0, { scope = 'local', win = w })
+    end
+  end
+
+  ---Re-anchor scrollbind's bookkeeping on the focused window. The re-sync
+  ---runs a normal command inside the other pane, which leaves nvim's
+  ---end-of-command check thinking the focused pane was just jumped to, and
+  ---it re-syncs the other pane from it. Normally a no-op, but next to a
+  ---one-sided block taller than the window the focused pane cannot show that
+  ---much filler, and the re-sync drags the scrolled pane back every notch.
+  ---Toggling 'scrollbind' only takes a snapshot.
+  local function reanchor()
+    local focus = vim.api.nvim_get_current_win()
+    if vim.wo[focus].scrollbind then
+      vim.wo[focus].scrollbind = false
+      vim.wo[focus].scrollbind = true
+    end
+  end
+
   vim.api.nvim_create_autocmd('WinScrolled', {
     desc = 'keep a two-window diff pair scroll-aligned when either pane scrolls',
     callback = function(args)
@@ -1034,14 +1071,24 @@ do
       local a, b = pair_of(win)
       if not a then return end
       busy = true
+      -- normally set by apply_file_winopts already; covers other diff pairs
+      pcall(no_scrolloff, a)
+      pcall(no_scrolloff, b)
       pcall(function()
         local other = (win == a) and b or a
-        local top, left = view(win)
-        local otop, oleft = view(other)
-        if top == otop and left == oleft then return end
         local ev = vim.v.event[tostring(win)]
-        if ev and ev.topline ~= 0 then left = oleft end
-        if top ~= otop then
+        -- inside a filler block only topfill moves, topline stays put
+        local vertical = ev and (ev.topline ~= 0 or ev.topfill ~= 0)
+        -- Native scrollbind already follows the focused pane; only a scroll
+        -- of the other one needs the re-sync. Toplines are no measure of
+        -- alignment (they differ by design next to one-sided blocks), so the
+        -- event's own deltas decide.
+        local resync = vertical and win ~= vim.api.nvim_get_current_win()
+        local _, left = view(win)
+        local _, oleft = view(other)
+        if not resync and left == oleft then return end
+        if vertical then left = oleft end
+        if resync then
           vim.api.nvim_win_call(win, function() vim.cmd('norm! ' .. PRIMITIVE) end)
           for _, w in ipairs({ win, other }) do
             vim.api.nvim_win_call(w, function()
@@ -1062,6 +1109,7 @@ do
             end)
           end
         end
+        if resync then reanchor() end
       end)
       busy = false
     end,
