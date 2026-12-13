@@ -758,6 +758,275 @@ vim.api.nvim_create_autocmd('QuitPre', {
 -- with q / Cmd+W / :q like any other piece of it.
 
 ---------------------------------------------------------------------------
+-- Diagonal hatch instead of the native diff filler. Where a line exists on
+-- only one side of a diff, nvim draws `---------` filler rows; the '-' is
+-- hardcoded and 'diffopt's filler flag only toggles them on/off. VS Code
+-- shows a muted band there instead, so while a two-window diff pair is on
+-- screen the native filler is switched off and the gap drawn as virt_lines:
+-- one hatch row (╲) per missing line, keeping both panes' row counts -- and
+-- scrollbind alignment -- 1:1.
+--
+-- 'diffopt' is global, so it is managed around the view and restored
+-- whenever the focused view is not a pair (merge tool, the null side of a
+-- new file) or no view is alive -- everything else that diffs (:Diffthis,
+-- merge tools, another repo's view until it is refocused) keeps native
+-- filler:
+--  * 'linematch:N' is removed alongside 'filler': nvim's diffopt parser
+--    re-enables the filler flag whenever linematch is present ("linematch
+--    does not make sense without filler set"), and linematch only refines
+--    the diff blocks that are on screen, which would make gap positions
+--    depend on scroll position. Plain xdiff hunks are stable -- the same
+--    ones git diff shows.
+--  * Gap positions come from diff_filler(lnum), the renderer's own filler
+--    oracle, scanned in one pass per window while filler is still enabled.
+--  * Buffer changes rescan via on_lines attachments (debounced): typed
+--    edits, :s/// and gitsigns hunk ops all re-place the hatch; a CursorHold
+--    net repairs a diffopt that something else changed back mid-review, and
+--    restores the pristine value once the last view is gone.
+-- Best-effort throughout: any surprise degrades to the native filler rather
+-- than leaving a half-state.
+---------------------------------------------------------------------------
+do
+  local NS = vim.api.nvim_create_namespace('devops-diffview-hatch')
+  local GLYPH = '╲' -- diagonal stroke; the band clips at the window edge
+  local MAX_LINES = 20000 -- per side; beyond this the scan is not worth it
+
+  -- The band must recede: diffview's DiffviewDiffDeleteDim links to Comment,
+  -- bright prose-blue -- too loud for a region saying "nothing lives here".
+  -- Pin the hatch to the palette's surface1 gray (the 'whitespace' anchor,
+  -- the dimmest placeholder grey) and re-apply after :colorscheme, which
+  -- clears custom highlights -- same pattern as the tree selection above.
+  local function hatch_hl_apply()
+    local pal = require('catppuccin.palettes').get_palette('frappe')
+    vim.api.nvim_set_hl(0, 'DevopsDiffHatch', { fg = pal.surface1 })
+  end
+  hatch_hl_apply()
+  vim.api.nvim_create_autocmd('ColorScheme', { callback = hatch_hl_apply })
+  local saved_diffopt -- pristine diffopt while hatch mode is active
+  local inert = false -- set once anything unexpected happens
+  local scan_pending = false
+  local attached = {} -- buffers already carrying a rescan attachment
+  -- forward decls: attach_rescan's deferred callback and guard_call both
+  -- need them before their definitions appear below (a `local function`
+  -- later would shadow these, so they are assigned, not re-declared)
+  local guard_call
+  local hatch_sync
+
+  ---Rescan trigger: an on_lines attachment on the pair's buffers catches
+  ---every text change -- typed edits, :s///, gitsigns hunk ops -- where a
+  ---TextChanged autocmd only sees user edits (and not at all in some
+  ---contexts). Debounced: a burst of edits rescans once, 250 ms after the
+  ---last change. The attachment lives as long as the buffer; the callback
+  ---is a no-op unless hatch mode is active, and hatch_sync is idempotent.
+  local function attach_rescan(buf)
+    if attached[buf] or not vim.api.nvim_buf_is_valid(buf) then return end
+    local ok = vim.api.nvim_buf_attach(buf, false, {
+      on_lines = function()
+        if inert or scan_pending then return end
+        scan_pending = true
+        vim.defer_fn(function()
+          scan_pending = false
+          guard_call(hatch_sync)
+        end, 250)
+      end,
+    })
+    if ok then attached[buf] = true end
+  end
+
+  ---Pure token filter for diffopt strings ('linematch' matched by prefix).
+  local function diffopt_strip(s, drop_filler, drop_linematch)
+    local kept = {}
+    for _, f in ipairs(vim.split(s, ',')) do
+      local drop = (drop_filler and f == 'filler')
+        or (drop_linematch and f:sub(1, 9) == 'linematch')
+      if not drop then kept[#kept + 1] = f end
+    end
+    return table.concat(kept, ',')
+  end
+
+  local function diffopt_apply(s)
+    if s ~= vim.o.diffopt then vim.o.diffopt = s end
+  end
+
+  ---The pair's blob windows: real diff windows, never null buffer or panels.
+  local function wins_of(view)
+    local out = {}
+    local layout = view and view.cur_layout
+    for _, w in ipairs((layout and layout.windows) or {}) do
+      local ok, entry = pcall(function()
+        if not vim.api.nvim_win_is_valid(w.id) then return nil end
+        local buf = vim.api.nvim_win_get_buf(w.id)
+        local nm = vim.api.nvim_buf_get_name(buf)
+        if vim.wo[w.id].diff and nm ~= '' and nm ~= 'diffview://null'
+          and not nm:find('/panels/') then
+          return { win = w.id, buf = buf }
+        end
+      end)
+      if ok and entry then out[#out + 1] = entry end
+    end
+    return out
+  end
+
+  ---Gap positions per nvim's own filler oracle: diff_filler(L) > 0 means
+  ---lines are missing above line L (L = line_count+1 marks an EOF gap).
+  ---nil when a side is beyond MAX_LINES or the scan itself fails.
+  local function scan_gaps(w)
+    local n = vim.api.nvim_buf_line_count(w.buf)
+    if n > MAX_LINES then return nil end
+    local ok, gaps = pcall(vim.api.nvim_win_call, w.win, function()
+      local out = {}
+      for lnum = 1, n + 1 do
+        local f = vim.fn.diff_filler(lnum)
+        if type(f) == 'number' and f > 0 then
+          out[#out + 1] = { at = lnum, n = f }
+        end
+      end
+      return out
+    end)
+    return ok and gaps or nil
+  end
+
+  ---One hatch row per missing line, above the line the gap sits at.
+  local function place_hatch(w, gaps)
+    local n = vim.api.nvim_buf_line_count(w.buf)
+    local width = vim.api.nvim_win_get_width(w.win) + 2
+    local band = string.rep(GLYPH, width)
+    local hl
+    for _, cand in ipairs({ 'DevopsDiffHatch', 'DiffviewDiffDeleteDim', 'DiffDelete', 'Comment' }) do
+      if vim.fn.hlexists(cand) == 1 then hl = cand break end
+    end
+    for _, g in ipairs(gaps) do
+      local anchor, above = g.at - 1, true
+      if anchor > n - 1 then anchor, above = math.max(n - 1, 0), false end
+      if anchor < 0 then anchor, above = 0, true end
+      local rows = {}
+      for _ = 1, g.n do rows[#rows + 1] = { { band, hl } } end
+      pcall(vim.api.nvim_buf_set_extmark, w.buf, NS, anchor, 0, {
+        virt_lines = rows,
+        virt_lines_above = above,
+      })
+    end
+  end
+
+  ---Drop hatch mode: pristine diffopt back, hatch marks cleared everywhere.
+  local function hatch_restore()
+    if saved_diffopt then
+      diffopt_apply(saved_diffopt)
+      saved_diffopt = nil
+    end
+    for b in pairs(attached) do
+      if not vim.api.nvim_buf_is_valid(b) then attached[b] = nil end
+    end
+    local lib = dv_lib()
+    for _, v in ipairs((lib and lib.views) or {}) do
+      for _, w in ipairs((v.cur_layout and v.cur_layout.windows) or {}) do
+        local ok = pcall(function()
+          if vim.api.nvim_win_is_valid(w.id) then
+            vim.api.nvim_buf_clear_namespace(
+              vim.api.nvim_win_get_buf(w.id), NS, 0, -1)
+          end
+        end)
+        if not ok then break end
+      end
+    end
+  end
+
+  ---Sync hatch mode with the focused view: a pair gets the hatch, anything
+  ---else gets the native filler. Idempotent; runs on every layout event.
+  hatch_sync = function()
+    local view = dv_current()
+    local wins = view and wins_of(view) or {}
+    if #wins ~= 2 or vim.fn.exists('*diff_filler') == 0 then
+      hatch_restore()
+      return
+    end
+    if not saved_diffopt then saved_diffopt = vim.o.diffopt end
+
+    -- oracle phase: stable raw-xdiff blocks (linematch out) with filler on,
+    -- so diff_filler() reports the gaps the renderer itself would fill
+    diffopt_apply(diffopt_strip(vim.o.diffopt, false, true))
+    if not vim.o.diffopt:match '(^|,)filler(,|$)' then
+      local s = vim.o.diffopt
+      diffopt_apply(s == '' and 'filler' or s .. ',filler')
+    end
+    local gaps = {}
+    for _, w in ipairs(wins) do
+      local g = scan_gaps(w)
+      if not g then hatch_restore() return end -- all-or-nothing: stay native
+      gaps[#gaps + 1] = g
+    end
+
+    -- draw the hatch, then switch the native filler off; diffopt_changed()
+    -- recomputes and re-renders, extmarks are untouched by diffopt
+    for i, w in ipairs(wins) do
+      pcall(vim.api.nvim_buf_clear_namespace, w.buf, NS, 0, -1)
+      place_hatch(w, gaps[i])
+      attach_rescan(w.buf)
+    end
+    diffopt_apply(diffopt_strip(vim.o.diffopt, true, false))
+  end
+
+  ---Idle net: repair a diffopt changed behind our back; a non-pair focused
+  ---view needs the native filler; once the last view is gone, restore.
+  ---Cheap when steady: one string compare per CursorHold.
+  local function hatch_check()
+    local view = dv_current()
+    local wins = view and wins_of(view) or {}
+    if #wins == 2 and vim.fn.exists('*diff_filler') == 1 then
+      if not saved_diffopt
+        or vim.o.diffopt ~= diffopt_strip(saved_diffopt, true, true) then
+        hatch_sync()
+      end
+    elseif view then
+      hatch_restore()
+    else
+      local lib = dv_lib()
+      local alive = 0
+      for _, v in ipairs((lib and lib.views) or {}) do
+        if v.tabpage and vim.api.nvim_tabpage_is_valid(v.tabpage) then
+          alive = alive + 1
+        end
+      end
+      if alive == 0 then hatch_restore() end
+    end
+  end
+
+  guard_call = function(fn)
+    local ok = pcall(fn)
+    if not ok then
+      inert = true -- unexpected: stay native for the rest of the session
+      pcall(hatch_restore)
+    end
+  end
+
+  for _, pat in ipairs({ 'DiffviewViewPostLayout', 'DiffviewDiffBufWinEnter' }) do
+    vim.api.nvim_create_autocmd('User', {
+      pattern = pat,
+      callback = function() if not inert then guard_call(hatch_sync) end end,
+    })
+  end
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'DiffviewViewEnter',
+    callback = function() if not inert then guard_call(hatch_check) end end,
+  })
+  vim.api.nvim_create_autocmd('User', {
+    pattern = 'DiffviewViewClosed',
+    callback = function()
+      if not inert then
+        vim.schedule(function() guard_call(hatch_check) end)
+      end
+    end,
+  })
+
+  -- in-view edits change the gaps: the on_lines attachments placed by
+  -- hatch_sync debounce the rescan (see attach_rescan above)
+
+  vim.api.nvim_create_autocmd('CursorHold', {
+    callback = function() if not inert then guard_call(hatch_check) end end,
+  })
+end
+
+---------------------------------------------------------------------------
 -- 7. Buffer line: numbered buffers at the top, matching Cmd+1..9
 ---------------------------------------------------------------------------
 local function listed_bufs()
