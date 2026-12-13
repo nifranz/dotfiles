@@ -1908,6 +1908,7 @@ vim.api.nvim_create_autocmd('TabEnter', {
     local view = dv_current()
     if not dv_is_review(view) then return end
     dv_active = view
+    pcall(function() view:update_files() end) -- commits / staging made elsewhere
     if view.cur_entry and not view.nulled then pcall(dv_add_tab, view, view.cur_entry) end
     Repos.refresh_soon(100)
     vim.cmd.redrawtabline()
@@ -3061,7 +3062,7 @@ do
   local SPECIAL = {
     NvimTree = 'File tree', DiffviewFiles = 'Changes', DiffviewFileHistory = 'History',
     help = 'Help', ['fzf'] = 'Picker', checkhealth = 'Health', mason = 'Mason',
-    devopsdiffhome = 'Diff', devopshome = 'Home',
+    devopsdiffhome = 'Diff', devopshome = 'Home', gitcommit = 'Commit message',
   }
 
   local function hl_apply()
@@ -3407,6 +3408,24 @@ map('n', '<leader>gd', function() dv_open('DiffviewFiles', 'DiffviewOpen') end,
 map('n', '<leader>gf', function() dv_open('DiffviewFileHistory', 'DiffviewFileHistory %') end,
   { desc = 'History of current file' })
 map('n', '<leader>gr', repo_picker, { desc = 'Repos: pick one, review it' })
+-- the commit window (lua/commit.lua): commits every repo with staged
+-- changes; nothing staged -> the current repo's tracked changes
+map('n', '<leader>gc', function()
+  local view = dv_current()
+  local root = view and dv_view_root(view)
+  if not root then
+    local name = vim.api.nvim_buf_get_name(0)
+    root = (name ~= '' and not name:find('^%a+://')) and name or vim.fn.getcwd()
+  end
+  require('commit').open({
+    root = root,
+    on_done = function()
+      -- the review shows what is left; other repos' reviews catch up when entered
+      local v = dv_current()
+      if v and dv_is_review(v) then pcall(vim.cmd, 'DiffviewRefresh') end
+    end,
+  })
+end, { desc = 'Commit (conventional, :emoji:)' })
 
 ---------------------------------------------------------------------------
 -- 10. Leader menu and settings menu: panels at the bottom of the screen.

@@ -71,6 +71,7 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | `<Space>hp` `hs` `hr` `hd` | Preview / stage / reset hunk, diff file vs HEAD |
 | `<Space>gd` / `<Space>gf` | Diff all changes side by side / commit history of the current file (Diffview) — one view per repo; `q` closes it all. From a changed file, `gd` opens on that file's working-tree pane at the line you were on |
 | `<Space>gr` | Pick one of the folder's repos (branch, number of changes) and review it |
+| `<Space>gc` | Commit window — conventional commits, `:emoji:` shortcodes, every repo with staged changes (below) |
 
 Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d` `[d` next/previous diagnostic.
 
@@ -79,6 +80,11 @@ Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d`
 - **in the file tree** — a repo's folder shows its branch, muted (setting *File tree: branch next to repo folders*);
 - **on the home page** — a table of the repos with branch and changes;
 - **in the status line** — the repo's name before the branch (`infra  feat/x`).
+
+**Commit window** (`<Space>gc`, `lua/commit.lua`): a floating window for the message, titled with the repos and branches it commits to. It commits **every repo with staged changes**, one message for all — stage what belongs to the feature in each repo (`s` in the review), then commit once. Nothing staged anywhere: it commits the current repo's tracked changes (`git commit -a`; new files stay out, the window says so). The window lists the staged files per repo in `#` lines, which are left out of the message like in git's own template.
+- **Conventional Commits:** the first line starts with a menu of the types (`feat`, `fix`, `docs`, … with what each means); after `type(` the scopes your repos used before (and the repo names); a hint at the end of the line says `✓ conventional` or shows the expected shape, and warns past 72 characters.
+- **Emoji:** `:spar` offers the gitmoji list (`✨ :sparkles:  Introduce new features`, …); a complete `:bug:` turns into 🐛 as you type it.
+- **Keys:** `Tab` / `Enter` take the highlighted suggestion, `Ctrl-S` / `Cmd+S` commit, `q` / `Esc` (normal mode) cancel — the message is kept as a draft for next time. If a repo refuses (a hook, say), the others are committed, the window stays open with the error in it and only that repo left to commit.
 
 **Diff view** (Diffview, `<Space>gd`/`<Space>gf`): the review has its own tab next to your
 editor; the top bar shows both on the right as `Editor` and `Diff` (`History` while it shows a
