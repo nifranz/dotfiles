@@ -2536,6 +2536,9 @@ vim.api.nvim_create_autocmd('BufEnter', {
 })
 
 local TAB_MIN = 8 -- cells; short names still get a clickable block
+-- where the bar's tabs are scrolled to: first tab shown, the furthest it can
+-- go, the current tab last seen (editor and Diff tab apart)
+local bar_scroll = { editor = {}, diff = {} }
 
 function _G.BufTabline()
   local cur = vim.api.nvim_get_current_buf()
@@ -2622,29 +2625,53 @@ function _G.BufTabline()
     end
   end
 
-  -- scroll: keep the current tab and as many neighbours as fit
+  -- Tabs that don't fit scroll: the mouse wheel over the bar or a click on
+  -- ‹ › moves them a tab at a time; switching to a tab out of view brings
+  -- it in. The editor and the Diff tab keep their own position.
   local avail = vim.o.columns - 3 - pages_w -- 3 = ' + '
-  local lo, hi, used = sel, sel, (tabs[sel] and tabs[sel].w or 0)
-  while true do
-    local grew = false
-    for _, side in ipairs({ 1, -1 }) do
-      local j = side == 1 and hi + 1 or lo - 1
-      local t = tabs[j]
-      if t and used + 1 + t.w <= avail - 4 then -- 4: room for the ‹ › markers
-        used = used + 1 + t.w
-        if side == 1 then hi = j else lo = j end
-        grew = true
+  local st = bar_scroll[in_diff and 'diff' or 'editor']
+  local total = -1
+  for _, t in ipairs(tabs) do total = total + 1 + t.w end
+  local lo, hi = 1, #tabs
+  if total > avail then
+    local room = avail - 4 -- 4: the ‹ › markers
+    local function last_from(first) -- last tab that fits when `first` leads
+      local used, last = 0, first
+      for j = first, #tabs do
+        used = used + tabs[j].w + (j > first and 1 or 0)
+        if used > room then break end
+        last = j
       end
+      return last
     end
-    if not grew then break end
+    local function first_for(last) -- first tab when `last` ends the bar
+      local used, first = 0, last
+      for j = last, 1, -1 do
+        used = used + tabs[j].w + (j < last and 1 or 0)
+        if used > room then break end
+        first = j
+      end
+      return first
+    end
+    local max_first = first_for(#tabs)
+    local first = st.first or 1
+    if sel ~= st.sel then -- another tab became current: into view if it isn't
+      if sel < first then first = sel
+      elseif sel > last_from(first) then first = first_for(sel) end
+      st.sel = sel
+    end
+    first = math.max(1, math.min(first, max_first))
+    st.first, st.max = first, max_first
+    lo, hi = first, last_from(first)
+  else
+    st.first, st.max, st.sel = 1, 1, sel
   end
-  if #tabs <= 1 or (lo == 1 and hi == #tabs) then lo, hi = 1, #tabs end
 
   local parts = {}
   for j = lo, hi do parts[#parts + 1] = tabs[j].s end
-  local s = (lo > 1 and '%#DevopsTabMore# ‹' or '')
+  local s = (lo > 1 and '%#DevopsTabMore#%1@v:lua.DevopsTabScrollClick@ ‹%X' or '')
     .. table.concat(parts, '%#DevopsTabFill# ')
-    .. (hi < #tabs and '%#DevopsTabMore#› ' or '')
+    .. (hi < #tabs and '%#DevopsTabMore#%2@v:lua.DevopsTabScrollClick@› %X' or '')
     .. (in_diff and '%#DevopsTabFill#' or '%#DevopsTabFill# %0@v:lua.BufTablineNew@+%X %#DevopsTabFill#')
     .. '%=' .. pages
   -- in the Diff tab the whole bar takes the diff accent
@@ -2654,6 +2681,27 @@ end
 
 vim.o.showtabline = 2
 vim.o.tabline = '%!v:lua.BufTabline()'
+
+---Scroll the bar's tabs by `delta` (negative: towards the first).
+function _G.DevopsTabScroll(delta)
+  local st = bar_scroll[dv_is_diff_tab() and 'diff' or 'editor']
+  st.first = math.max(1, math.min((st.first or 1) + delta, st.max or 1))
+  vim.cmd.redrawtabline()
+end
+-- a click on ‹ (1) or › (2)
+function _G.DevopsTabScrollClick(id) DevopsTabScroll(id == 1 and -1 or 1) end
+
+-- the mouse wheel over the bar scrolls its tabs; anywhere else it scrolls
+-- as always
+for key, delta in pairs({ ScrollWheelUp = -1, ScrollWheelLeft = -1, ScrollWheelDown = 1, ScrollWheelRight = 1 }) do
+  vim.keymap.set({ 'n', 'i', 'v' }, '<' .. key .. '>', function()
+    if vim.fn.getmousepos().screenrow == 1 then
+      vim.schedule(function() DevopsTabScroll(delta) end)
+      return ''
+    end
+    return '<' .. key .. '>'
+  end, { expr = true, desc = 'Scroll (the tab bar when over it)' })
+end
 
 -- The rule under the bar, and room to breathe: every window starts with a
 -- winbar row whose top edge carries a thin line (▔, the upper eighth of a
