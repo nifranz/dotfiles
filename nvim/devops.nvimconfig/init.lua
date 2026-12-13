@@ -1189,7 +1189,8 @@ function GitBadges:icons(node)
 end
 
 -- Branch labels: a repo's folder in the tree shows its branch after the
--- name, muted -- "infra  main ↑2" (ahead / behind its upstream). A setting
+-- name, muted, with the git branch icon -- "infra  main ↑2" (ahead /
+-- behind its upstream). A setting
 -- (File tree: branch next to repo folders).
 local RepoBranches = require('nvim-tree.api').Decorator:extend()
 function RepoBranches:new()
@@ -1204,7 +1205,8 @@ function RepoBranches:icons(node)
   for _, r in ipairs(cands) do
     if r.path == path then
       local label = Repos.branch_label(r)
-      if label ~= '' then return { { str = ' ' .. label, hl = { 'DevopsTreeBranch' } } } end
+      -- the git branch icon (U+E725), as in the status line
+      if label ~= '' then return { { str = ' \u{e725} ' .. label, hl = { 'DevopsTreeBranch' } } } end
     end
   end
 end
