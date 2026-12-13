@@ -912,27 +912,33 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Diff scroll map, VS Code's overview ruler: a one-column strip on the right
--- edge of the pair's right pane showing every change in the whole file --
--- red left half for removed lines, green right half for added ones, both for
--- changed lines -- with a lighter thumb over the part on screen.
---  * Positions are aligned rows (real lines plus filler rows), the space both
---    panes scroll in, read from the right pane through nvim's own diff
---    oracles (diff_filler / diff_hlID): the map agrees with what the panes
---    draw, whatever 'diffopt' says (iwhite, linematch, algorithm).
---  * A file that fits the window maps 1:1, marks beside their lines and no
---    thumb. Longer files scale down: several rows share a cell and any
---    change in it marks the cell, so a one-line hunk in 10k lines still shows.
---  * Scans rerun on DiffUpdated (edits, :diffupdate, diffopt changes) and on
---    diffview layout events; scrolling and resizing only repaint. Files over
---    MAX_LINES get no map.
---  * The strip covers the pane's last text column (a window cannot reserve a
---    margin); mouse=false lets clicks and the wheel reach the pane below.
+-- Scroll map, VS Code's overview ruler: a one-column strip on a window's
+-- right edge showing every change in the whole file -- red left half for
+-- removed lines, green right half for added ones, both for changed lines --
+-- with a lighter thumb over the part on screen. Two sources:
+--  * diff pair (diffview): on the right pane. Positions are aligned rows
+--    (real lines plus filler rows), the space both panes scroll in, read
+--    through nvim's own diff oracles (diff_filler / diff_hlID), so the map
+--    agrees with what the panes draw, whatever 'diffopt' says. Rescanned on
+--    DiffUpdated and diffview layout events; no map over MAX_LINES.
+--  * plain file window: gitsigns' hunks against the index, refreshed on
+--    GitSignsUpdate. A deleted block marks the line it was removed below.
+--    Diff-mode windows, floats and special buffers (tree, panels, help,
+--    terminals) get none.
+-- A file that fits the window maps 1:1, marks beside their lines and no
+-- thumb; longer files scale down, several rows share a cell and any change
+-- in it marks the cell, so a one-line hunk in 10k lines still shows. The
+-- thumb spans the lines actually on screen (w0..w$), so folds and wrapped
+-- lines don't skew it. Scrolling and resizing only repaint. A strip with
+-- nothing to show is hidden. It covers the window's last text column (a
+-- window cannot reserve a margin); mouse=false lets clicks and the wheel
+-- reach the window below.
 ---------------------------------------------------------------------------
 do
   local NS = vim.api.nvim_create_namespace('devops-diff-scrollmap')
   local MAX_LINES = 50000
-  local maps = {} -- [right pane] = { float, buf, total, gaps, del, add }
+  -- [window] = { float, buf, total, del, add, gaps (diff pairs only) }
+  local maps = {}
   local inert = false
   local pending = false
 
@@ -981,6 +987,33 @@ do
     end)
   end
 
+  ---Plain file window: gitsigns' hunks as removed/added rows (0-based).
+  local function git_scan(win)
+    local buf = vim.api.nvim_win_get_buf(win)
+    local del, add = {}, {}
+    local ok, hunks = pcall(function() return require('gitsigns').get_hunks(buf) end)
+    for _, h in ipairs(ok and hunks or {}) do
+      local s, c = h.added.start, h.added.count
+      if h.type == 'delete' then
+        del[math.max(s, 1) - 1] = true
+      else
+        for r = s - 1, s + c - 2 do
+          if h.type == 'add' then add[r] = true else del[r], add[r] = true, true end
+        end
+      end
+    end
+    return { del = del, add = add, total = vim.api.nvim_buf_line_count(buf) }
+  end
+
+  ---A window that gets the git map: a real file in a normal window.
+  local function plain(win)
+    if vim.api.nvim_win_get_config(win).relative ~= '' or vim.wo[win].diff then
+      return false
+    end
+    local buf = vim.api.nvim_win_get_buf(win)
+    return vim.bo[buf].buftype == '' and vim.api.nvim_buf_get_name(buf) ~= ''
+  end
+
   local function close(pane)
     local m = maps[pane]
     maps[pane] = nil
@@ -1001,6 +1034,18 @@ do
     return row - (v.topfill or 0)
   end
 
+  ---First and last row on screen, 0-based in the map's row space.
+  local function visible(pane, m, H)
+    if m.gaps then
+      local first = math.max(first_row(pane, m), 0)
+      return first, first + H - 1
+    end
+    local w = vim.api.nvim_win_call(pane, function()
+      return { vim.fn.line('w0'), vim.fn.line('w$') }
+    end)
+    return w[1] - 1, w[2] - 1
+  end
+
   local function render(pane)
     local m = maps[pane]
     if not m then return end
@@ -1010,9 +1055,25 @@ do
     local info = vim.fn.getwininfo(pane)[1]
     local H, W = info.height, info.width
     if H < 1 or W < 3 then return close(pane) end
+    if not m.gaps then -- plain window: the line count moves as you type
+      m.total = vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(pane))
+    end
+    local denom = math.max(m.total, H)
+    local function cell(r) return math.floor(r * H / denom) end
+    local cdel, cadd = {}, {}
+    for r in pairs(m.del) do cdel[cell(r)] = true end
+    for r in pairs(m.add) do cadd[cell(r)] = true end
+    local t0, t1 = -1, -2
+    local first, last = visible(pane, m, H)
+    if first > 0 or last < m.total - 1 then
+      t0 = cell(first)
+      t1 = math.max(cell(math.min(last, denom - 1)), t0)
+    end
+
     local cfg = {
       relative = 'win', win = pane, row = 0, col = W - 1, width = 1, height = H,
       focusable = false, mouse = false, zindex = 20, style = 'minimal',
+      hide = t0 < 0 and next(cdel) == nil and next(cadd) == nil,
     }
     if not (m.float and vim.api.nvim_win_is_valid(m.float)) then
       m.buf = vim.api.nvim_create_buf(false, true)
@@ -1024,18 +1085,7 @@ do
     else
       vim.api.nvim_win_set_config(m.float, cfg)
     end
-
-    local denom = math.max(m.total, H)
-    local function cell(r) return math.floor(r * H / denom) end
-    local cdel, cadd = {}, {}
-    for r in pairs(m.del) do cdel[cell(r)] = true end
-    for r in pairs(m.add) do cadd[cell(r)] = true end
-    local t0, t1 = -1, -2
-    if m.total > H then
-      local first = math.max(first_row(pane, m), 0)
-      t0 = cell(first)
-      t1 = math.max(cell(math.min(first + H, denom) - 1), t0)
-    end
+    if cfg.hide then return end
 
     local lines, hls = {}, {}
     for c = 0, H - 1 do
@@ -1060,23 +1110,25 @@ do
     end
   end
 
-  ---Rescan every pair in the current tabpage; drop maps whose pane left.
+  ---Rescan every window in the current tabpage: a diff pair's right pane
+  ---gets the diff map, a plain file window the git map; drop the rest.
   local function refresh()
     local tab = vim.api.nvim_get_current_tabpage()
     local seen = {}
+    local function put(w, data)
+      seen[w] = true
+      if not data then return close(w) end
+      local m = maps[w] or {}
+      m.del, m.add, m.gaps, m.total = data.del, data.add, data.gaps, data.total
+      maps[w] = m
+      render(w)
+    end
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
       local _, b = dv_pair_of(w)
-      if b and not seen[b] then
-        seen[b] = true
-        local data = scan(b)
-        if data then
-          local m = maps[b] or {}
-          m.del, m.add, m.gaps, m.total = data.del, data.add, data.gaps, data.total
-          maps[b] = m
-          render(b)
-        else
-          close(b)
-        end
+      if b then
+        if not seen[b] then put(b, scan(b)) end
+      elseif plain(w) then
+        put(w, git_scan(w))
       end
     end
     for pane in pairs(maps) do
@@ -1110,9 +1162,17 @@ do
     end)
   end
 
-  vim.api.nvim_create_autocmd('DiffUpdated', { callback = refresh_soon })
+  vim.api.nvim_create_autocmd({ 'DiffUpdated', 'BufWinEnter', 'WinNew', 'TabEnter',
+    'VimEnter', 'OptionSet' }, {
+    callback = function(args)
+      -- OptionSet: only 'diff' moves a window between the two kinds of map
+      if args.event == 'OptionSet' and args.match ~= 'diff' then return end
+      refresh_soon()
+    end,
+  })
   vim.api.nvim_create_autocmd('User', {
-    pattern = { 'DiffviewViewPostLayout', 'DiffviewDiffBufWinEnter', 'DiffviewViewEnter' },
+    pattern = { 'DiffviewViewPostLayout', 'DiffviewDiffBufWinEnter', 'DiffviewViewEnter',
+      'GitSignsUpdate' },
     callback = refresh_soon,
   })
   vim.api.nvim_create_autocmd({ 'WinScrolled', 'WinResized' }, { callback = repaint })
