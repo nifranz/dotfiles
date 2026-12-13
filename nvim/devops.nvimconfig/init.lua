@@ -1,17 +1,59 @@
 -- ~/.config/nvim/init.lua
 -- Minimal DevOps Neovim config for Neovim 0.12+ (uses the built-in vim.pack).
--- Main shortcuts are Cmd (<D-…>) keys forwarded by Ghostty, no leader key needed.
+-- Main shortcuts are Cmd (<D-…>) keys forwarded by Ghostty; Space opens a menu
+-- of the rest (section 10).
 
 vim.loader.enable() -- cache compiled Lua modules (faster startup)
 
 ---------------------------------------------------------------------------
 -- 1. Options
 ---------------------------------------------------------------------------
-vim.g.mapleader = ' '                               -- only used for a few rarely needed git actions
+vim.g.mapleader = ' '                               -- Space: the leader menu (section 10)
 vim.g.loaded_netrw, vim.g.loaded_netrwPlugin = 1, 1 -- nvim-tree replaces netrw
 
+-- Settings: a few on/off choices, remembered across restarts in
+-- stdpath('state')/devops-settings.json. Change them in the settings menu
+-- (<Space>, or :Settings, defined with the keymaps) or with the toggles that
+-- own them (:FormatToggle, <Space>ln). Unknown or broken files fall back to
+-- the defaults.
+local Settings = {
+  defaults = {
+    format_on_save = true,       -- LSP formatting on :w (YAML/markdown never)
+    relative_numbers = true,     -- relative line numbers (else absolute)
+    statusline_percent = false,  -- percentage through the file in the status line
+  },
+  labels = {
+    format_on_save = 'Format on save',
+    relative_numbers = 'Relative line numbers',
+    statusline_percent = 'Status line: percentage through file',
+  },
+  order = { 'format_on_save', 'relative_numbers', 'statusline_percent' },
+  values = {},
+}
+do
+  local path = vim.fn.stdpath('state') .. '/devops-settings.json'
+  local ok, data = pcall(function() return vim.json.decode(table.concat(vim.fn.readfile(path), '\n')) end)
+  for k, v in pairs(Settings.defaults) do
+    Settings.values[k] = (ok and type(data) == 'table' and type(data[k]) == type(v)) and data[k] or v
+  end
+  function Settings.get(k) return Settings.values[k] end
+  function Settings.set(k, v)
+    Settings.values[k] = v
+    vim.fn.mkdir(vim.fn.fnamemodify(path, ':h'), 'p')
+    pcall(vim.fn.writefile, { vim.json.encode(Settings.values) }, path)
+    for _, fn in ipairs(Settings.on_change[k] or {}) do pcall(fn, v) end
+  end
+  ---Run fn(value) whenever setting k changes.
+  Settings.on_change = {}
+  function Settings.watch(k, fn)
+    Settings.on_change[k] = Settings.on_change[k] or {}
+    table.insert(Settings.on_change[k], fn)
+  end
+end
+
 local o = vim.opt
-o.number, o.relativenumber = false, true -- relative by default; <Space>ln or :Ln toggles
+local rel = Settings.get('relative_numbers')
+o.number, o.relativenumber = not rel, rel -- <Space>ln or :Ln toggles, the choice is remembered
 o.signcolumn = 'yes'
 o.cursorline = true
 o.mouse = 'a'
@@ -35,8 +77,7 @@ o.completeopt = { 'menuone', 'noselect', 'popup' }
 -- with numbers off (file tree, panels, terminals, floats) stay off. `:Ln` and
 -- `<Space>ln` do the same (user commands must start uppercase, and `:ln` is
 -- Vim's own :lnoremap).
-local function toggle_line_numbers()
-  local relative = not vim.go.relativenumber
+local function apply_line_numbers(relative)
   vim.go.relativenumber, vim.go.number = relative, not relative
   for _, w in ipairs(vim.api.nvim_list_wins()) do
     if vim.wo[w].number or vim.wo[w].relativenumber then
@@ -44,6 +85,12 @@ local function toggle_line_numbers()
       vim.api.nvim_set_option_value('number', not relative, { scope = 'local', win = w })
     end
   end
+end
+Settings.watch('relative_numbers', apply_line_numbers)
+
+local function toggle_line_numbers()
+  local relative = not vim.go.relativenumber
+  Settings.set('relative_numbers', relative) -- applies it (watch above) and remembers it
   vim.notify('Line numbers: ' .. (relative and 'relative' or 'absolute'))
 end
 vim.api.nvim_create_user_command('Ln', toggle_line_numbers,
@@ -248,7 +295,8 @@ vim.api.nvim_create_autocmd('LspAttach', {
 })
 
 -- Format on save, except YAML/markdown where a formatter rewriting your files is usually unwanted.
-vim.g.format_on_save = true
+vim.g.format_on_save = Settings.get('format_on_save')
+Settings.watch('format_on_save', function(v) vim.g.format_on_save = v end)
 local no_format = {
   yaml = true,
   ['yaml.ansible'] = true,
@@ -267,7 +315,7 @@ vim.api.nvim_create_autocmd('BufWritePre', {
   end,
 })
 vim.api.nvim_create_user_command('FormatToggle', function()
-  vim.g.format_on_save = not vim.g.format_on_save
+  Settings.set('format_on_save', not vim.g.format_on_save) -- remembered across restarts
   vim.notify('Format on save: ' .. tostring(vim.g.format_on_save))
 end, {})
 
@@ -1561,10 +1609,12 @@ end
 --    after herdr's tab bar: flat blocks on a dark bar, the current one filled
 --    blue, a + for a new buffer, a thin blue rule along the bottom (a coloured
 --    underline across every cell). While the tree or a panel has focus, the
---    buffer last shown in an editor window stays marked. Tabs that don't fit
---    scroll around the current one (‹ ›). With more than one tab page (the
---    diff view opens one) small numbered blocks on the right switch between
---    them.
+--    buffer last shown in an editor window stays marked. Each tab has a close
+--    button: × (● while it has unsaved changes -- clicking it then explains
+--    instead of closing). Tabs that don't fit scroll around the current one
+--    (‹ ›). On the right, blocks for the tab pages -- Editor and Diff -- with
+--    a × on Diff while a review is open. In the Diff tab the file tabs are
+--    hidden: they belong to the editor.
 ---------------------------------------------------------------------------
 local function listed_bufs()
   return vim.tbl_map(function(b) return b.bufnr end, vim.fn.getbufinfo({ buflisted = 1 }))
@@ -1599,22 +1649,23 @@ local TAB_MIN = 8 -- cells; short names still get a clickable block
 function _G.BufTabline()
   local cur = vim.api.nvim_get_current_buf()
   if not vim.bo[cur].buflisted then cur = last_buf end
-  if dv_is_diff_tab() then cur = nil end -- the Diff tab is marked on the right instead
+  local in_diff = dv_is_diff_tab()
   local tabs, sel = {}, 1
-  for i, b in ipairs(listed_bufs()) do
+  for i, b in ipairs(in_diff and {} or listed_bufs()) do
     local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
     if name == '' then name = '[No Name]' end
     local text = (i <= 9 and (i .. ' ') or '') .. name
     local mod = vim.bo[b].modified
-    local w = vim.fn.strdisplaywidth(text) + (mod and 2 or 0)
+    local w = vim.fn.strdisplaywidth(text) + 2 -- 2: ' ×' / ' ●'
     local pad = math.max(TAB_MIN - w, 2)
     local l, r = math.floor(pad / 2), pad - math.floor(pad / 2)
     local hl = b == cur and 'DevopsTabSel' or 'DevopsTab'
-    local dot = mod and ((b == cur and '' or '%#DevopsTabMod#') .. ' ●%#' .. hl .. '#') or ''
+    local btn = mod and ((b == cur and '' or '%#DevopsTabMod#') .. '●%#' .. hl .. '#') or '×'
     tabs[#tabs + 1] = {
       w = w + pad,
       s = '%#' .. hl .. '#%' .. b .. '@v:lua.BufTablineClick@' .. (' '):rep(l)
-        .. text:gsub('%%', '%%%%') .. dot .. (' '):rep(r) .. '%X',
+        .. text:gsub('%%', '%%%%') .. ' %X%' .. b .. '@v:lua.BufTablineClose@' .. btn
+        .. '%X' .. (' '):rep(r),
     }
     if b == cur then sel = #tabs end
   end
@@ -1637,9 +1688,10 @@ function _G.BufTabline()
         editors = editors + 1
         label = editors == 1 and 'Editor' or ('Editor ' .. editors)
       end
+      local close = view and ('%0@v:lua.DevopsDiffClose@×%X ') or ''
       pages = pages .. '%#DevopsTabFill# %#' .. (tp == curtp and 'DevopsTabSel' or 'DevopsTab')
-        .. '#%' .. t .. 'T  ' .. label .. '  %T'
-      pages_w = pages_w + vim.api.nvim_strwidth(label) + 5
+        .. '#%' .. t .. 'T  ' .. label .. '  %T' .. close
+      pages_w = pages_w + vim.api.nvim_strwidth(label) + 5 + (view and 2 or 0)
     end
   end
 
@@ -1661,6 +1713,7 @@ function _G.BufTabline()
   end
   if #tabs <= 1 or (lo == 1 and hi == #tabs) then lo, hi = 1, #tabs end
 
+  if in_diff then return '%#DevopsTabFill#%=' .. pages end -- file tabs belong to the editor
   local parts = {}
   for j = lo, hi do parts[#parts + 1] = tabs[j].s end
   return (lo > 1 and '%#DevopsTabMore# ‹' or '')
@@ -1696,14 +1749,55 @@ local function goto_buf(i) show_buf(listed_bufs()[i]) end
 -- a click on a buffer-line tab
 function _G.BufTablineClick(bufnr) show_buf(bufnr) end
 
+---Close buffer `b` (a file tab): windows showing it switch to the
+---neighbouring tab first, so the layout stays. Refuses with unsaved changes,
+---and while the file is open in the diff view (its working-tree pane).
+local function close_buffer(b)
+  if not (b and vim.api.nvim_buf_is_valid(b)) then return end
+  local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
+  if name == '' then name = '[No Name]' end
+  if vim.bo[b].modified then
+    return vim.notify(name .. ' has unsaved changes -- :w first (or :bd! to discard them)', vim.log.levels.WARN)
+  end
+  local wins = vim.fn.win_findbuf(b)
+  for _, w in ipairs(wins) do
+    if dv_is_diff_tab(vim.api.nvim_win_get_tabpage(w)) then
+      return vim.notify(name .. ' is open in the diff view -- close the diff first (q there)', vim.log.levels.INFO)
+    end
+  end
+  local list = listed_bufs()
+  local idx = 1
+  for i, x in ipairs(list) do if x == b then idx = i end end
+  local next_buf = list[idx - 1] or list[idx + 1]
+  for _, w in ipairs(wins) do
+    vim.api.nvim_win_call(w, function()
+      if next_buf then vim.cmd.buffer(next_buf) else vim.cmd.enew() end
+    end)
+  end
+  pcall(vim.cmd.bdelete, b)
+end
+
+-- a click on a tab's × / ●
+function _G.BufTablineClose(bufnr) close_buffer(bufnr) end
+
+-- the × on the Diff block: close the review (from whichever tab)
+function _G.DevopsDiffClose()
+  local lib = dv_lib()
+  for _, v in ipairs((lib and lib.views) or {}) do
+    if v.tabpage and vim.api.nvim_tabpage_is_valid(v.tabpage) then
+      vim.api.nvim_set_current_tabpage(v.tabpage)
+      return vim.cmd.DiffviewClose()
+    end
+  end
+end
+
 local function close_buf()
   -- inside a view, closing means closing the whole view: it's one atomic unit
   if dv_current() then return vim.cmd.DiffviewClose() end
   if dv_is_home() then return dv_to_editor() end -- nothing to close in the empty Diff tab
   local b = vim.api.nvim_get_current_buf()
-  if vim.bo[b].modified then return vim.notify('Unsaved changes, :w first (or :bd!)', vim.log.levels.WARN) end
-  if #listed_bufs() > 1 then vim.cmd.bprevious() else vim.cmd.enew() end
-  pcall(vim.cmd.bdelete, b)
+  if not vim.bo[b].buflisted then return end -- the tree, a panel, help: not a file tab
+  close_buffer(b)
 end
 
 -- the + in the buffer line: a new empty buffer in the editor window
@@ -1715,11 +1809,12 @@ function _G.BufTablineNew()
 end
 
 ---------------------------------------------------------------------------
--- 7b. Status line, tmux style: one global bar at the bottom. Left: a mode
---     block in the mode's colour, the project (cwd) name, the git branch with
---     +added ~changed -removed lines; middle: the file; right: diagnostics,
---     filetype, position, and a clock block in the mode colour, like tmux's
---     status-right. Replaces Neovim's own "-- INSERT --" (showmode off).
+-- 7b. Status line, tmux style: one global bar at the bottom, blocks with
+--     angled (powerline) edges. Left: a mode block in the mode's colour, the
+--     git branch (the project folder outside git) and its +added ~changed
+--     -removed lines; middle: the file; right: diagnostics, filetype, the
+--     percentage through the file (a setting, off by default) and line:char
+--     in the mode colour. Replaces Neovim's own "-- INSERT --" (showmode off).
 ---------------------------------------------------------------------------
 do
   local MODES = {
@@ -1743,7 +1838,11 @@ do
       Command = p.peach, Terminal = p.teal }
     for kind, c in pairs(kinds) do
       set('DevopsSt' .. kind, { bg = c, fg = p.crust, bold = true })
+      -- angled edges: the glyph in the block's colour on its neighbour's
+      set('DevopsStSep' .. kind .. 'Blk', { fg = c, bg = p.surface0 })
+      set('DevopsStSep' .. kind .. 'Fill', { fg = c, bg = p.mantle })
     end
+    set('DevopsStSepBlkFill', { fg = p.surface0, bg = p.mantle })
     set('DevopsStFill', { bg = p.mantle, fg = p.subtext0 })
     set('StatusLine', { bg = p.mantle, fg = p.subtext0 })
     set('StatusLineNC', { bg = p.mantle, fg = p.overlay0 })
@@ -1771,6 +1870,9 @@ do
     err = '\u{F057}',    -- nf-fa-times_circle
     warn = '\u{F071}',   -- nf-fa-warning
     info = '\u{F05A}',   -- nf-fa-info_circle
+    folder = '\u{F07B}', -- nf-fa-folder
+    right = '\u{E0B0}',  -- powerline: block edge pointing right
+    left = '\u{E0B2}',   -- powerline: block edge pointing left
   }
 
   -- Branch and file path share what the rest of the bar leaves. The branch
@@ -1818,19 +1920,21 @@ do
     local function add(hl, text) parts[#parts + 1] = { hl, text } end
     local BRANCH, PATH = {}, {}
 
-    -- left: mode, project, git
-    add(kind, ' ' .. mode[1] .. ' ')
-    add('DevopsStProj', ' ' .. vim.fn.fnamemodify(vim.fn.getcwd(), ':t') .. ' ')
+    -- left: mode ▶ branch (or the project folder outside git) ▶ git counts
     local head = vim.b[buf].gitsigns_head
     if head == '' then head = nil end
+    local label = head or vim.fn.fnamemodify(vim.fn.getcwd(), ':t')
+    add(kind, ' ' .. mode[1] .. ' ')
+    add('DevopsStSep' .. mode[2] .. 'Blk', GLYPH.right)
+    add('DevopsStProj', ' ' .. (head and GLYPH.branch or GLYPH.folder) .. ' ')
+    parts[#parts + 1] = BRANCH
+    add('DevopsStProj', ' ')
+    add('DevopsStSepBlkFill', GLYPH.right)
     if head then
-      add('DevopsStGit', ' ' .. GLYPH.branch .. ' ')
-      parts[#parts + 1] = BRANCH
       local d = vim.b[buf].gitsigns_status_dict or {}
       if (d.added or 0) > 0 then add('DevopsStAdd', ' +' .. d.added) end
       if (d.changed or 0) > 0 then add('DevopsStChg', ' ~' .. d.changed) end
       if (d.removed or 0) > 0 then add('DevopsStDel', ' -' .. d.removed) end
-      add('DevopsStGit', ' ')
     end
 
     -- middle: the file (or what a special window is)
@@ -1846,7 +1950,7 @@ do
     if vim.bo[buf].readonly or not vim.bo[buf].modifiable then add('DevopsStFill', ' ' .. GLYPH.lock) end
     local right_from = #parts + 1
 
-    -- right: diagnostics, filetype, position, clock
+    -- right: diagnostics, filetype ◀ percentage (setting) ◀ line:char
     local n = vim.diagnostic.count(buf)
     local sev = vim.diagnostic.severity
     if (n[sev.ERROR] or 0) > 0 then add('DevopsStErr', ' ' .. GLYPH.err .. ' ' .. n[sev.ERROR] .. ' ') end
@@ -1854,10 +1958,17 @@ do
     local info = (n[sev.INFO] or 0) + (n[sev.HINT] or 0)
     if info > 0 then add('DevopsStInfo', ' ' .. GLYPH.info .. ' ' .. info .. ' ') end
     if ft ~= '' and not SPECIAL[ft] then add('DevopsStFill', ' ' .. ft .. ' ') end
-    local cur = vim.api.nvim_win_get_cursor(win)
-    local total = vim.api.nvim_buf_line_count(buf)
-    add('DevopsStPos', (' %d:%d  %d%% '):format(cur[1], cur[2] + 1, math.floor(cur[1] * 100 / total)))
-    add(kind, ' ' .. os.date('%H:%M') .. ' ')
+    local line = vim.api.nvim_win_get_cursor(win)[1]
+    local char = vim.api.nvim_win_call(win, function() return vim.fn.charcol('.') end)
+    if Settings.get('statusline_percent') then
+      local total = vim.api.nvim_buf_line_count(buf)
+      add('DevopsStSepBlkFill', GLYPH.left)
+      add('DevopsStPos', (' %d%% '):format(math.floor(line * 100 / total)))
+      add('DevopsStSep' .. mode[2] .. 'Blk', GLYPH.left)
+    else
+      add('DevopsStSep' .. mode[2] .. 'Fill', GLYPH.left)
+    end
+    add(kind, (' %d:%d '):format(line, char))
 
     -- share the leftover space: branch gives way first, then the path
     local fixed = 0
@@ -1865,13 +1976,13 @@ do
       if p[2] then fixed = fixed + vim.api.nvim_strwidth(p[2]) end
     end
     local room = math.max(vim.o.columns - fixed - 1, 0) -- 1: keep a gap before the right side
-    local bw = head and math.min(vim.api.nvim_strwidth(head), BRANCH_MAX) or 0
+    local bw = math.min(vim.api.nvim_strwidth(label), BRANCH_MAX)
     local pw = vim.api.nvim_strwidth(name)
     if bw + pw > room then
       bw = math.max(math.min(bw, BRANCH_MIN), room - pw)
       pw = math.max(room - bw, 0)
     end
-    if head then BRANCH[1], BRANCH[2] = 'DevopsStGit', cut_end(head, bw) end
+    BRANCH[1], BRANCH[2] = 'DevopsStProj', cut_end(label, bw)
     PATH[1], PATH[2] = 'DevopsStFile', cut_start(name, pw)
 
     local s = ''
@@ -1894,10 +2005,7 @@ do
     pattern = 'GitSignsUpdate',
     callback = function() vim.cmd.redrawstatus() end,
   })
-  -- the clock: redraw at the start of each minute, then every minute
-  local timer = vim.uv.new_timer()
-  timer:start((60 - tonumber(os.date('%S'))) * 1000, 60000,
-    vim.schedule_wrap(function() vim.cmd.redrawstatus() end))
+  Settings.watch('statusline_percent', function() vim.cmd.redrawstatus() end)
 end
 
 ---------------------------------------------------------------------------
@@ -2066,3 +2174,216 @@ map('n', '<leader>gd', function() dv_open('DiffviewFiles', 'DiffviewOpen') end,
   { desc = 'Diff all changes (side by side)' })
 map('n', '<leader>gf', function() dv_open('DiffviewFileHistory', 'DiffviewFileHistory %') end,
   { desc = 'History of current file' })
+
+---------------------------------------------------------------------------
+-- 10. Leader menu and settings menu: panels at the bottom of the screen.
+--     Space opens a panel listing what can follow (from the actual leader
+--     mappings, including a buffer's own, e.g. the diff view's); groups lead
+--     to their own list. Keys typed quickly run straight through, the panel
+--     only appears while it waits. A key that leads nowhere just closes the
+--     panel -- nothing falls through into the buffer. Esc closes, Backspace
+--     goes up a level. Space , (or :Settings) opens the settings in the same
+--     style; a key flips its setting, changes are remembered.
+---------------------------------------------------------------------------
+do
+  local NS = vim.api.nvim_create_namespace('devops-menu')
+  local GROUPS = { g = 'Git', h = 'Hunks', l = 'Line numbers', c = 'Conflicts' }
+  local win, buf
+
+  local function hl_apply()
+    local p = require('catppuccin.palettes').get_palette('frappe')
+    local set = function(n, s) vim.api.nvim_set_hl(0, n, s) end
+    set('DevopsMenu', { bg = p.mantle, fg = p.text })
+    set('DevopsMenuBorder', { bg = p.mantle, fg = p.blue })
+    set('DevopsMenuTitle', { bg = p.blue, fg = p.crust, bold = true })
+    set('DevopsMenuHint', { bg = p.mantle, fg = p.overlay1 })
+    set('DevopsMenuKey', { bg = p.mantle, fg = p.blue, bold = true })
+    set('DevopsMenuGroup', { bg = p.mantle, fg = p.mauve })
+    set('DevopsMenuOn', { bg = p.mantle, fg = p.green, bold = true })
+    set('DevopsMenuOff', { bg = p.mantle, fg = p.overlay1 })
+  end
+  hl_apply()
+  vim.api.nvim_create_autocmd('ColorScheme', { callback = hl_apply })
+
+  local function close()
+    if win and vim.api.nvim_win_is_valid(win) then pcall(vim.api.nvim_win_close, win, true) end
+    win = nil
+  end
+
+  ---Draw the panel: `items` = { key, label, kind = 'group'|'on'|'off'|nil }
+  ---laid out in as many columns as fit, right above the status line.
+  local function render(title, items)
+    local cols = vim.o.columns
+    local cellw = 0
+    for _, it in ipairs(items) do
+      cellw = math.max(cellw, vim.api.nvim_strwidth(it.key) + vim.api.nvim_strwidth(it.label) + 9)
+    end
+    cellw = math.min(math.max(cellw, 24), cols)
+    local ncol = math.max(1, math.floor(cols / cellw))
+    local nrow = math.max(1, math.ceil(#items / ncol))
+    local lines, marks = {}, {}
+    for r = 1, nrow do
+      local line = ''
+      for c = 1, ncol do
+        local it = items[(c - 1) * nrow + r]
+        if it then
+          local prefix = '  '
+          local mark = it.kind == 'on' and '● ' or it.kind == 'off' and '○ ' or ''
+          local label = (it.kind == 'group' and '+' or '') .. it.label
+          local cell = prefix .. it.key .. '  ' .. mark .. label
+          local start = #line
+          marks[#marks + 1] = { r - 1, start + #prefix, start + #prefix + #it.key, 'DevopsMenuKey' }
+          local ls = start + #prefix + #it.key + 2
+          if mark ~= '' then
+            marks[#marks + 1] = { r - 1, ls, ls + #mark, it.kind == 'on' and 'DevopsMenuOn' or 'DevopsMenuOff' }
+          end
+          if it.kind == 'group' then
+            marks[#marks + 1] = { r - 1, ls + #mark, ls + #mark + #label, 'DevopsMenuGroup' }
+          end
+          line = line .. cell .. (' '):rep(math.max(cellw - vim.api.nvim_strwidth(cell), 1))
+        end
+      end
+      lines[r] = line
+    end
+    if not (buf and vim.api.nvim_buf_is_valid(buf)) then
+      buf = vim.api.nvim_create_buf(false, true)
+      vim.bo[buf].bufhidden = 'hide'
+    end
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.api.nvim_buf_clear_namespace(buf, NS, 0, -1)
+    for _, m in ipairs(marks) do
+      vim.api.nvim_buf_set_extmark(buf, NS, m[1], m[2], { end_col = m[3], hl_group = m[4] })
+    end
+    local cfg = {
+      relative = 'editor', anchor = 'SW', col = 0,
+      row = vim.o.lines - vim.o.cmdheight - (vim.o.laststatus > 0 and 1 or 0),
+      width = cols, height = nrow, style = 'minimal', focusable = false, zindex = 250,
+      border = { '', { '─', 'DevopsMenuBorder' }, '', '', '', '', '', '' },
+      title = { { ' ' .. title .. ' ', 'DevopsMenuTitle' }, { '  Esc close  ⌫ back ', 'DevopsMenuHint' } },
+      title_pos = 'left',
+    }
+    if win and vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_set_config(win, cfg)
+    else
+      cfg.noautocmd = true
+      win = vim.api.nvim_open_win(buf, false, cfg)
+      vim.wo[win].winhighlight = 'Normal:DevopsMenu,FloatBorder:DevopsMenuBorder,FloatTitle:DevopsMenuTitle'
+    end
+    vim.cmd('redraw')
+  end
+
+  local BS = { [vim.keycode('<BS>')] = true, [vim.keycode('<C-h>')] = true, ['\127'] = true }
+  local ESC = vim.keycode('<Esc>')
+
+  ---Leader mappings in normal mode as { [keys after the leader] = map },
+  ---this buffer's own first (they win, as in Neovim).
+  local function leader_maps()
+    local leader = vim.g.mapleader or '\\'
+    local out = {}
+    local function collect(list)
+      for _, m in ipairs(list) do
+        local lhs = vim.api.nvim_replace_termcodes(m.lhs, true, true, true)
+        if #lhs > #leader and lhs:sub(1, #leader) == leader then
+          local rest = lhs:sub(#leader + 1)
+          if not out[rest] then out[rest] = m end
+        end
+      end
+    end
+    collect(vim.api.nvim_buf_get_keymap(0, 'n'))
+    collect(vim.api.nvim_get_keymap('n'))
+    return out
+  end
+
+  local function run(m)
+    if m.callback and m.expr ~= 1 then return m.callback() end
+    local keys = m.rhs or ''
+    if m.expr == 1 then keys = m.callback and m.callback() or vim.api.nvim_eval(keys) end
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, true, true),
+      m.noremap == 1 and 'n' or 'm', false)
+  end
+
+  function _G.DevopsLeaderMenu()
+    local maps = leader_maps()
+    local prefix = ''
+    while true do
+      -- what can follow the prefix: one entry per next key
+      local nexts, exact, longer = {}, maps[prefix] and prefix ~= '' and maps[prefix], false
+      for rest, m in pairs(maps) do
+        if #rest > #prefix and rest:sub(1, #prefix) == prefix then
+          local k = rest:sub(#prefix + 1, #prefix + 1)
+          longer = true
+          local e = nexts[k] or { key = vim.fn.keytrans(k) }
+          if #rest == #prefix + 1 then
+            e.map, e.label = m, m.desc or m.rhs or ''
+          else
+            e.group = true
+          end
+          nexts[k] = e
+        end
+      end
+      if exact and not longer then close(); return run(exact) end
+      if vim.fn.getchar(1) == 0 then -- nothing typed ahead: show what can follow
+        local items = {}
+        for k, e in pairs(nexts) do
+          local label = e.label
+          if e.group then label = (prefix == '' and GROUPS[k]) or label or 'more' end
+          items[#items + 1] = { key = e.key, label = label or '', kind = e.group and 'group' or nil, sort = k:lower() .. k }
+        end
+        table.sort(items, function(a, b) return a.sort < b.sort end)
+        local crumbs = { 'Space' }
+        for i = 1, #prefix do crumbs[#crumbs + 1] = vim.fn.keytrans(prefix:sub(i, i)) end
+        render(table.concat(crumbs, ' › '), items)
+      end
+      local ok, ch = pcall(vim.fn.getcharstr)
+      if not ok or ch == ESC then return close() end
+      if BS[ch] then
+        if prefix == '' then return close() end
+        prefix = prefix:sub(1, -2)
+      elseif nexts[ch] then
+        prefix = prefix .. ch
+      else
+        return close() -- leads nowhere: swallow it, nothing reaches the buffer
+      end
+    end
+  end
+
+  -- Settings menu: a key per setting flips it; stays open until Esc / q.
+  local SET_KEYS = { format_on_save = 'f', relative_numbers = 'r', statusline_percent = 'p' }
+  function _G.DevopsSettingsMenu()
+    while true do
+      local items, by_key = {}, {}
+      for _, k in ipairs(Settings.order) do
+        local key = SET_KEYS[k]
+        by_key[key] = k
+        items[#items + 1] = { key = key, label = Settings.labels[k], kind = Settings.get(k) and 'on' or 'off' }
+      end
+      render('Settings', items)
+      local ok, ch = pcall(vim.fn.getcharstr)
+      if not ok or ch == ESC or ch == 'q' or BS[ch] then return close() end
+      local k = by_key[ch]
+      if k then Settings.set(k, not Settings.get(k)) end
+    end
+  end
+  vim.api.nvim_create_user_command('Settings', function() DevopsSettingsMenu() end,
+    { desc = 'Settings menu' })
+  map('n', '<leader>,', function() DevopsSettingsMenu() end, { desc = 'Settings' })
+
+  -- Space opens the menu at once: a buffer-local <nowait> mapping in every
+  -- buffer (a global one would wait for the longer <Space>… mappings).
+  -- Buffers that map Space themselves keep theirs.
+  local function attach(b)
+    if not vim.api.nvim_buf_is_valid(b) or vim.b[b].devops_leader then return end
+    for _, m in ipairs(vim.api.nvim_buf_get_keymap(b, 'n')) do
+      if vim.api.nvim_replace_termcodes(m.lhs, true, true, true) == vim.g.mapleader then return end
+    end
+    vim.b[b].devops_leader = true
+    vim.keymap.set('n', vim.g.mapleader, function() DevopsLeaderMenu() end,
+      { buffer = b, nowait = true, desc = 'Leader menu' })
+  end
+  vim.api.nvim_create_autocmd({ 'BufEnter', 'BufWinEnter', 'FileType' }, {
+    callback = function(args) attach(args.buf) end,
+  })
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(b) then attach(b) end
+  end
+end

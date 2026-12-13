@@ -24,7 +24,11 @@ nvim          # first start: confirm installing plugins; parsers then compile in
 `tree-sitter-cli` and a C compiler (Xcode CLT) are needed because the parsers are compiled locally.
 Servers that aren't installed are just skipped, so you can drop any you don't need from `:DevopsInstall`.
 
-**Bars.** The top bar lists your open buffers as flat tabs, the current one in blue (herdr style); while the file tree or a panel has focus it keeps marking the file you were in. Too many tabs scroll around the current one (`‹ ›`), and while more than one tab page is open (the diff view opens one) numbered blocks on the right switch between them. The bottom bar is one tmux-style status line for all windows: mode, project, git branch with `+added ~changed -removed` lines, the file, diagnostics, filetype, position and a clock. The branch shows at most 20 characters; when branch and file path don't both fit, the branch shrinks first (down to 10), then the path is shortened from the left so the file name stays.
+**Bars.** The top bar lists your open files as flat tabs, the current one in blue (herdr style); while the file tree or a panel has focus it keeps marking the file you were in. Each tab has a `×` to close it (`●` while it has unsaved changes — clicking it then tells you to save first). Too many tabs scroll around the current one (`‹ ›`). On the right, `Editor` and `Diff` switch between the editor and the review (`×` on `Diff` closes the review); in the Diff tab the file tabs are hidden, they belong to the editor. The bottom bar is one tmux-style status line for all windows, blocks with angled edges: mode, git branch (the project folder outside git) with `+added ~changed -removed` lines, the file, diagnostics, filetype, and `line:char` in the mode colour (the percentage through the file is a setting). The branch shows at most 20 characters; when branch and file path don't both fit, the branch shrinks first (down to 10), then the path is shortened from the left so the file name stays.
+
+**Closing things.** A file tab: its `×`, or `Cmd+W` for the current one. The review: `q` or `Cmd+W` inside it, or the `×` on `Diff`. A split: `Ctrl-w c`. Neovim: `:q` from anywhere.
+
+**Space menu and settings.** `Space` opens a panel at the bottom listing what can follow — groups like Git and Hunks lead to their own list, the diff view adds its own keys. Typed quickly, combinations run straight through; a key that leads nowhere just closes the panel and never reaches your file. `Esc` closes, `Backspace` goes up a level. `Space ,` (or `:Settings`) opens the settings: format on save, relative line numbers, the status-line percentage — a key flips one, choices are remembered across restarts (`:FormatToggle` and `Space ln` change and remember them too).
 
 File icons come from `mini.icons`: Nerd Font glyphs coloured from the Catppuccin palette, close to VS Code's Catppuccin icon theme. It stands in for `nvim-web-devicons`, so the tree, the diff view and the pickers use it. Coming from an older version of this config, `:lua vim.pack.del({ 'nvim-web-devicons' })` removes the old icon plugin.
 
@@ -55,7 +59,9 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | Cmd+Shift+V | Toggle rendered markdown |
 | F2 / F12 / K | Rename / go to definition / hover docs |
 | `]h` `[h` | Next / previous changed hunk |
-| `<Space>ln` / `:Ln` | Toggle line numbers in all windows — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute |
+| `<Space>` | Menu of everything that can follow Space (see below) |
+| `<Space>,` / `:Settings` | Settings |
+| `<Space>ln` / `:Ln` | Toggle line numbers in all windows — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute; remembered |
 | `<Space>hp` `hs` `hr` `hd` | Preview / stage / reset hunk, diff file vs HEAD |
 | `<Space>gd` / `<Space>gf` | Diff all changes side by side / commit history of the current file (Diffview) — one view per repo; `q` closes it all. From a changed file, `gd` opens on that file's working-tree pane at the line you were on |
 
@@ -125,6 +131,6 @@ ArgoCD and other CRDs don't have a schema the YAML server can guess. Add this at
 
 ## Commands
 
-`:Recent` recent projects picker · `:DevopsInstall` install servers · `:FormatToggle` format on save on/off (YAML and markdown are never auto-formatted) · `:Ln` toggle line-number style ·
+`:Recent` recent projects picker · `:DevopsInstall` install servers · `:FormatToggle` format on save on/off, remembered (YAML and markdown are never auto-formatted) · `:Settings` settings · `:Ln` toggle line-number style ·
 `:DiffviewOpen` all changes side by side · `:DiffviewFileHistory %` file history ·
 `:lua vim.pack.update()` update plugins · `:Mason` manage servers · `:checkhealth` diagnose.
