@@ -51,7 +51,7 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | Cmd+Shift+V | Toggle rendered markdown |
 | F2 / F12 / K | Rename / go to definition / hover docs |
 | `]h` `[h` | Next / previous changed hunk |
-| `ln` / `:ln` | Toggle line numbers — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute |
+| `<Space>ln` / `:Ln` | Toggle line numbers — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute |
 | `<Space>hp` `hs` `hr` `hd` | Preview / stage / reset hunk, diff file vs HEAD |
 | `<Space>gd` / `<Space>gf` | Diff all changes side by side / commit history of the current file (Diffview) — one view per repo; `q` closes it all |
 
@@ -113,6 +113,6 @@ ArgoCD and other CRDs don't have a schema the YAML server can guess. Add this at
 
 ## Commands
 
-`:Recent` recent projects picker · `:DevopsInstall` install servers · `:FormatToggle` format on save on/off (YAML and markdown are never auto-formatted) · `:ln` toggle line-number style ·
+`:Recent` recent projects picker · `:DevopsInstall` install servers · `:FormatToggle` format on save on/off (YAML and markdown are never auto-formatted) · `:Ln` toggle line-number style ·
 `:DiffviewOpen` all changes side by side · `:DiffviewFileHistory %` file history ·
 `:lua vim.pack.update()` update plugins · `:Mason` manage servers · `:checkhealth` diagnose.
