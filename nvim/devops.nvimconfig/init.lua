@@ -261,6 +261,16 @@ local function dv_hunk_jump(key)
   end
 end
 
+---Panel keymaps: q closes the view; the open keys focus the opened diff.
+local function dv_panel_keys()
+  local focus = require('diffview.actions').focus_entry
+  local keys = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } }
+  for _, lhs in ipairs({ '<cr>', 'o', 'l', '<2-LeftMouse>' }) do -- diffview's own spellings
+    keys[#keys + 1] = { 'n', lhs, focus, { desc = 'Open the diff and focus it' } }
+  end
+  return keys
+end
+
 require('diffview').setup({
   enhanced_diff_hl = true,
   -- pixel-match the nvim-tree sidebar (width 34) so the two left panels read as
@@ -280,8 +290,10 @@ require('diffview').setup({
       { 'n', '<tab>', dv_hunk_jump(']c'), { desc = 'Next change in this file' } },
       { 'n', '<s-tab>', dv_hunk_jump('[c'), { desc = 'Previous change in this file' } },
     },
-    file_panel         = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
-    file_history_panel = { { 'n', 'q', '<Cmd>DiffviewClose<CR>', { desc = 'Close diff view' } } },
+    -- opening a file from a panel moves focus to its diff (focus_entry);
+    -- folders still just fold/unfold. <tab>/<s-tab> keep focus in the panel.
+    file_panel         = dv_panel_keys(),
+    file_history_panel = dv_panel_keys(),
   },
 })
 
