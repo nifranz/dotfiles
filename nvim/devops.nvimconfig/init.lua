@@ -815,6 +815,33 @@ vim.api.nvim_create_autocmd('QuitPre', {
 -- reviews is left to Neovim's default; the view itself still closes wholesale
 -- with q / Cmd+W / :q like any other piece of it.
 
+---The two file windows (left, right) of the diff pair `win` belongs to, else
+---nil. Real diff windows only, never the null buffer or panels; exactly two
+---means a diff2 layout. Shared by the scroll sync and the scroll map.
+local function dv_pair_of(win)
+  local lib = dv_lib()
+  if not lib then return nil end
+  for _, view in ipairs(lib.views or {}) do
+    local pair, hit = {}, false
+    for _, w in ipairs((view.cur_layout and view.cur_layout.windows) or {}) do
+      local ok, id = pcall(function()
+        if not vim.api.nvim_win_is_valid(w.id) then return nil end
+        local buf = vim.api.nvim_win_get_buf(w.id)
+        local nm = vim.api.nvim_buf_get_name(buf)
+        if vim.wo[w.id].diff and nm ~= '' and nm ~= 'diffview://null'
+          and not nm:find('/panels/') then
+          return w.id
+        end
+      end)
+      if ok and id then
+        if id == win then hit = true end
+        pair[#pair + 1] = id
+      end
+    end
+    if hit and #pair == 2 then return pair[1], pair[2] end
+  end
+end
+
 ---------------------------------------------------------------------------
 -- Scroll sync for the side-by-side pair. Native scrollbind only propagates
 -- from the FOCUSED window, so wheel-scrolling the unfocused pane leaves the
@@ -835,33 +862,7 @@ do
   local busy = false
   local PRIMITIVE =
     vim.api.nvim_replace_termcodes('<c-e><c-y>', true, true, true)
-
-  ---The two file windows of the pair the scrolled window belongs to, else
-  ---nil. Real diff windows only, never the null buffer or panels; exactly
-  ---two means a diff2 layout.
-  local function pair_of(scrolled)
-    local lib = dv_lib()
-    if not lib then return nil end
-    for _, view in ipairs(lib.views or {}) do
-      local pair, hit = {}, false
-      for _, w in ipairs((view.cur_layout and view.cur_layout.windows) or {}) do
-        local ok, id = pcall(function()
-          if not vim.api.nvim_win_is_valid(w.id) then return nil end
-          local buf = vim.api.nvim_win_get_buf(w.id)
-          local nm = vim.api.nvim_buf_get_name(buf)
-          if vim.wo[w.id].diff and nm ~= '' and nm ~= 'diffview://null'
-            and not nm:find('/panels/') then
-            return w.id
-          end
-        end)
-        if ok and id then
-          if id == scrolled then hit = true end
-          pair[#pair + 1] = id
-        end
-      end
-      if hit and #pair == 2 then return pair[1], pair[2] end
-    end
-  end
+  local pair_of = dv_pair_of
 
   local function view(win)
     local v = vim.api.nvim_win_call(win, vim.fn.winsaveview)
@@ -906,6 +907,221 @@ do
         end
       end)
       busy = false
+    end,
+  })
+end
+
+---------------------------------------------------------------------------
+-- Diff scroll map, VS Code's overview ruler: a one-column strip on the right
+-- edge of the pair's right pane showing every change in the whole file --
+-- red left half for removed lines, green right half for added ones, both for
+-- changed lines -- with a lighter thumb over the part on screen.
+--  * Positions are aligned rows (real lines plus filler rows), the space both
+--    panes scroll in, read from the right pane through nvim's own diff
+--    oracles (diff_filler / diff_hlID): the map agrees with what the panes
+--    draw, whatever 'diffopt' says (iwhite, linematch, algorithm).
+--  * A file that fits the window maps 1:1, marks beside their lines and no
+--    thumb. Longer files scale down: several rows share a cell and any
+--    change in it marks the cell, so a one-line hunk in 10k lines still shows.
+--  * Scans rerun on DiffUpdated (edits, :diffupdate, diffopt changes) and on
+--    diffview layout events; scrolling and resizing only repaint. Files over
+--    MAX_LINES get no map.
+--  * The strip covers the pane's last text column (a window cannot reserve a
+--    margin); mouse=false lets clicks and the wheel reach the pane below.
+---------------------------------------------------------------------------
+do
+  local NS = vim.api.nvim_create_namespace('devops-diff-scrollmap')
+  local MAX_LINES = 50000
+  local maps = {} -- [right pane] = { float, buf, total, gaps, del, add }
+  local inert = false
+  local pending = false
+
+  local function hl_apply()
+    local pal = require('catppuccin.palettes').get_palette('frappe')
+    local thumb = pal.surface0
+    local set = vim.api.nvim_set_hl
+    set(0, 'DevopsMapBase', { bg = pal.base })
+    set(0, 'DevopsMapThumb', { bg = thumb })
+    set(0, 'DevopsMapDel', { fg = pal.red, bg = pal.base })
+    set(0, 'DevopsMapDelThumb', { fg = pal.red, bg = thumb })
+    set(0, 'DevopsMapAdd', { fg = pal.green, bg = pal.base })
+    set(0, 'DevopsMapAddThumb', { fg = pal.green, bg = thumb })
+    set(0, 'DevopsMapBoth', { fg = pal.red, bg = pal.green })
+  end
+  hl_apply()
+  vim.api.nvim_create_autocmd('ColorScheme', { callback = hl_apply })
+
+  ---Aligned-row picture of the pair, from the right pane: filler rows there
+  ---are lines only the left side has (removed), DiffAdd lines were added,
+  ---any other diff highlight is a changed line.
+  local function scan(pane)
+    local n = vim.api.nvim_buf_line_count(vim.api.nvim_win_get_buf(pane))
+    if n > MAX_LINES then return nil end
+    return vim.api.nvim_win_call(pane, function()
+      local add_id = vim.fn.hlID('DiffAdd')
+      local del, add, gaps, row = {}, {}, {}, 0
+      for l = 1, n + 1 do
+        local f = vim.fn.diff_filler(l)
+        if f > 0 then
+          gaps[#gaps + 1] = { l, f }
+          for r = row, row + f - 1 do del[r] = true end
+          row = row + f
+        end
+        if l <= n then
+          local id = vim.fn.diff_hlID(l, 1)
+          if id == add_id then
+            add[row] = true
+          elseif id ~= 0 then
+            del[row], add[row] = true, true
+          end
+          row = row + 1
+        end
+      end
+      return { del = del, add = add, gaps = gaps, total = row }
+    end)
+  end
+
+  local function close(pane)
+    local m = maps[pane]
+    maps[pane] = nil
+    if m and vim.api.nvim_win_is_valid(m.float) then
+      pcall(vim.api.nvim_win_close, m.float, true)
+    end
+  end
+
+  ---First aligned row on screen: rows above topline, minus the filler rows
+  ---above it that are scrolled into view (topfill).
+  local function first_row(pane, m)
+    local v = vim.api.nvim_win_call(pane, vim.fn.winsaveview)
+    local row = v.topline - 1
+    for _, g in ipairs(m.gaps) do
+      if g[1] > v.topline then break end
+      row = row + g[2]
+    end
+    return row - (v.topfill or 0)
+  end
+
+  local function render(pane)
+    local m = maps[pane]
+    if not m then return end
+    if not vim.api.nvim_win_is_valid(pane) then return close(pane) end
+    -- text rows only: nvim_win_get_height counts diffview's winbar too, and
+    -- a relative='win' float already starts below it
+    local info = vim.fn.getwininfo(pane)[1]
+    local H, W = info.height, info.width
+    if H < 1 or W < 3 then return close(pane) end
+    local cfg = {
+      relative = 'win', win = pane, row = 0, col = W - 1, width = 1, height = H,
+      focusable = false, mouse = false, zindex = 20, style = 'minimal',
+    }
+    if not (m.float and vim.api.nvim_win_is_valid(m.float)) then
+      m.buf = vim.api.nvim_create_buf(false, true)
+      vim.bo[m.buf].bufhidden = 'wipe'
+      cfg.noautocmd = true
+      m.float = vim.api.nvim_open_win(m.buf, false, cfg)
+      vim.api.nvim_set_option_value('winhl', 'Normal:DevopsMapBase',
+        { scope = 'local', win = m.float })
+    else
+      vim.api.nvim_win_set_config(m.float, cfg)
+    end
+
+    local denom = math.max(m.total, H)
+    local function cell(r) return math.floor(r * H / denom) end
+    local cdel, cadd = {}, {}
+    for r in pairs(m.del) do cdel[cell(r)] = true end
+    for r in pairs(m.add) do cadd[cell(r)] = true end
+    local t0, t1 = -1, -2
+    if m.total > H then
+      local first = math.max(first_row(pane, m), 0)
+      t0 = cell(first)
+      t1 = math.max(cell(math.min(first + H, denom) - 1), t0)
+    end
+
+    local lines, hls = {}, {}
+    for c = 0, H - 1 do
+      local thumb = c >= t0 and c <= t1
+      local ch, hl = ' ', thumb and 'DevopsMapThumb' or nil
+      if cdel[c] and cadd[c] then
+        ch, hl = '▌', 'DevopsMapBoth'
+      elseif cdel[c] then
+        ch, hl = '▌', thumb and 'DevopsMapDelThumb' or 'DevopsMapDel'
+      elseif cadd[c] then
+        ch, hl = '▐', thumb and 'DevopsMapAddThumb' or 'DevopsMapAdd'
+      end
+      lines[c + 1], hls[c + 1] = ch, hl
+    end
+    vim.bo[m.buf].modifiable = true
+    vim.api.nvim_buf_set_lines(m.buf, 0, -1, false, lines)
+    vim.bo[m.buf].modifiable = false
+    vim.api.nvim_buf_clear_namespace(m.buf, NS, 0, -1)
+    for i, hl in pairs(hls) do
+      vim.api.nvim_buf_set_extmark(m.buf, NS, i - 1, 0,
+        { end_col = #lines[i], hl_group = hl })
+    end
+  end
+
+  ---Rescan every pair in the current tabpage; drop maps whose pane left.
+  local function refresh()
+    local tab = vim.api.nvim_get_current_tabpage()
+    local seen = {}
+    for _, w in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+      local _, b = dv_pair_of(w)
+      if b and not seen[b] then
+        seen[b] = true
+        local data = scan(b)
+        if data then
+          local m = maps[b] or {}
+          m.del, m.add, m.gaps, m.total = data.del, data.add, data.gaps, data.total
+          maps[b] = m
+          render(b)
+        else
+          close(b)
+        end
+      end
+    end
+    for pane in pairs(maps) do
+      if not vim.api.nvim_win_is_valid(pane)
+        or (vim.api.nvim_win_get_tabpage(pane) == tab and not seen[pane]) then
+        close(pane)
+      end
+    end
+  end
+
+  local function guard(fn)
+    if inert then return end
+    if not pcall(fn) then
+      inert = true -- unexpected: no map for the rest of the session
+      for pane in pairs(maps) do pcall(close, pane) end
+    end
+  end
+
+  local function refresh_soon()
+    if pending or inert then return end
+    pending = true
+    vim.schedule(function()
+      pending = false
+      guard(refresh)
+    end)
+  end
+
+  local function repaint()
+    guard(function()
+      for pane in pairs(maps) do render(pane) end
+    end)
+  end
+
+  vim.api.nvim_create_autocmd('DiffUpdated', { callback = refresh_soon })
+  vim.api.nvim_create_autocmd('User', {
+    pattern = { 'DiffviewViewPostLayout', 'DiffviewDiffBufWinEnter', 'DiffviewViewEnter' },
+    callback = refresh_soon,
+  })
+  vim.api.nvim_create_autocmd({ 'WinScrolled', 'WinResized' }, { callback = repaint })
+  vim.api.nvim_create_autocmd('WinClosed', {
+    callback = function(args)
+      local w = tonumber(args.match)
+      if w and maps[w] then
+        vim.schedule(function() guard(function() close(w) end) end)
+      end
     end,
   })
 end
