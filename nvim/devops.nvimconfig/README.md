@@ -55,9 +55,9 @@ Leave `cmd+c` / `cmd+v` to Ghostty; the clipboard is shared with Neovim anyway.
 | Cmd+Shift+V | Toggle rendered markdown |
 | F2 / F12 / K | Rename / go to definition / hover docs |
 | `]h` `[h` | Next / previous changed hunk |
-| `<Space>ln` / `:Ln` | Toggle line numbers — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute |
+| `<Space>ln` / `:Ln` | Toggle line numbers in all windows — relative by default (cursor line `0`, neighbours `1,2,3,…`), toggle to absolute |
 | `<Space>hp` `hs` `hr` `hd` | Preview / stage / reset hunk, diff file vs HEAD |
-| `<Space>gd` / `<Space>gf` | Diff all changes side by side / commit history of the current file (Diffview) — one view per repo; `q` closes it all |
+| `<Space>gd` / `<Space>gf` | Diff all changes side by side / commit history of the current file (Diffview) — one view per repo; `q` closes it all. From a changed file, `gd` opens on that file's working-tree pane at the line you were on |
 
 Built-in Neovim LSP keys also work: `grr` references, `gri` implementation, `]d` `[d` next/previous diagnostic.
 
