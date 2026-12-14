@@ -386,9 +386,29 @@ local function dv_panel_keys()
     if _G.NeoCodeRepoRowOpen and _G.NeoCodeRepoRowOpen() then return end
     focus()
   end
-  for _, lhs in ipairs({ '<cr>', 'o', 'l', '<2-LeftMouse>' }) do -- diffview's own spellings
+  for _, lhs in ipairs({ '<cr>', 'o', 'l' }) do -- diffview's own spellings
     keys[#keys + 1] = { 'n', lhs, open, { desc = 'Open the diff and focus it' } }
   end
+  -- the mouse, like the file tree: a single click expands / collapses a
+  -- folder or shows a change in passing (italic tab, focus stays in the
+  -- list); a double click goes into its diff and keeps the tab
+  local select = require('diffview.actions').select_entry
+  local function item_is_dir()
+    local lib = require('diffview.lib')
+    local v = lib.get_current_view()
+    local ok, item = pcall(function() return v.panel:get_item_at_cursor() end)
+    return ok and item ~= nil and item.path == nil and item.collapsed ~= nil
+  end
+  keys[#keys + 1] = { 'n', '<LeftRelease>', function()
+    local m = vim.fn.getmousepos()
+    if m.winid ~= vim.api.nvim_get_current_win() or m.line ~= vim.fn.line('.') then return end
+    if _G.NeoCodeRepoRowOpen and _G.NeoCodeRepoRowOpen() then return end
+    select()
+  end, { desc = 'Click: show in passing / expand' } }
+  keys[#keys + 1] = { 'n', '<2-LeftMouse>', function()
+    if item_is_dir() then return end -- the first click already toggled it
+    open()
+  end, { desc = 'Double-click: open the diff and focus it' } }
   vim.list_extend(keys, dv_repo_step_keys())
   return keys
 end
@@ -1239,6 +1259,64 @@ end
 vim.api.nvim_create_autocmd('User', { pattern = 'NeoCodeRepos', callback = function() tree_redraw_labels() end })
 Settings.watch('tree_repo_branches', function() tree_redraw_labels(true) end)
 
+-- Preview files (VS Code's preview editor): a file opened from the tree is a
+-- preview -- its tab in italics -- until you edit or save it (or double-
+-- click it / its tab); the next file opened from the tree replaces a preview
+-- that is still untouched. At most one preview at a time.
+local Preview = {}
+do
+  ---The preview buffer, if any.
+  function Preview.current()
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(b) and vim.b[b].neocode_preview then return b end
+    end
+  end
+  function Preview.pin(b)
+    if b and vim.api.nvim_buf_is_valid(b) and vim.b[b].neocode_preview then
+      vim.b[b].neocode_preview = nil
+      vim.cmd.redrawtabline()
+    end
+  end
+  -- edited or saved: it stays
+  vim.api.nvim_create_autocmd({ 'BufModifiedSet', 'BufWritePost' }, {
+    callback = function(args)
+      if args.event == 'BufWritePost' or vim.bo[args.buf].modified then Preview.pin(args.buf) end
+    end,
+  })
+
+  ---Open tree node `node` (a file): as a preview unless `pin`, the focus
+  ---staying in the tree when `stay`. An untouched preview it replaces goes.
+  function Preview.open_from_tree(node, pin, stay)
+    local api = require('nvim-tree.api')
+    local path = node.absolute_path
+    local before = vim.fn.bufnr(path)
+    -- a file already open for good stays that way
+    local was_pinned = before ~= -1 and vim.bo[before].buflisted and not vim.b[before].neocode_preview
+    local old = Preview.current()
+    if stay then api.node.open.preview(node) else api.node.open.edit(node) end
+    local b = vim.fn.bufnr(path)
+    if b == -1 then return end
+    if pin or was_pinned then
+      vim.b[b].neocode_preview = nil
+    else
+      vim.b[b].neocode_preview = true
+    end
+    if old and old ~= b and vim.api.nvim_buf_is_valid(old) and vim.b[old].neocode_preview
+      and not vim.bo[old].modified and vim.fn.bufwinid(old) == -1 then
+      pcall(vim.api.nvim_buf_delete, old, {})
+    end
+    vim.cmd.redrawtabline()
+  end
+end
+
+---A click's release on the text of the current window (not a drag of a
+---window border, not a click somewhere else).
+local function click_on_text()
+  local m = vim.fn.getmousepos()
+  return m.winid == vim.api.nvim_get_current_win() and m.line > 0
+    and m.line == vim.fn.line('.') and m.wincol >= 1 and m.wincol <= vim.api.nvim_win_get_width(m.winid)
+end
+
 require('nvim-tree').setup({
   view = { width = 34, cursorline = true }, -- highlight the whole current row, not just the cursor
   sync_root_with_cwd = true,
@@ -1256,8 +1334,33 @@ require('nvim-tree').setup({
     local function opts(desc)
       return { desc = 'nvim-tree: ' .. desc, buffer = bufnr, noremap = true, silent = true, nowait = true }
     end
+    -- files open as a preview (italic tab, replaced by the next one until
+    -- edited / saved); folders expand / collapse
+    local function open(pin, stay)
+      return function()
+        local node = api.tree.get_node_under_cursor()
+        if not node then return end
+        if node.type == 'file' or (node.type == 'link' and node.link_to and vim.fn.isdirectory(node.link_to) == 0) then
+          Preview.open_from_tree(node, pin, stay)
+        else
+          api.node.open.edit(node) -- folder: expand / collapse
+        end
+      end
+    end
     -- VS Code style: l opens/expands, h closes/collapses
-    vim.keymap.set('n', 'l', api.node.open.edit, opts('Open'))
+    vim.keymap.set('n', 'l', open(false, false), opts('Open (preview)'))
+    vim.keymap.set('n', '<CR>', open(false, false), opts('Open (preview)'))
+    vim.keymap.set('n', 'o', open(false, false), opts('Open (preview)'))
+    -- the mouse: a single click expands / collapses a folder or previews a
+    -- file (focus stays in the tree); a double click opens a file for good
+    vim.keymap.set('n', '<LeftRelease>', function()
+      if click_on_text() then open(false, true)() end
+    end, opts('Click: preview / expand'))
+    vim.keymap.set('n', '<2-LeftMouse>', function()
+      local node = api.tree.get_node_under_cursor()
+      if node and node.type ~= 'directory' then open(true, false)() end
+      -- a folder: the first click already toggled it
+    end, opts('Double-click: open'))
     -- q does not close the tree (nvim-tree's default); <Space>b / Cmd+B do
     vim.keymap.set('n', 'q', '<Nop>', opts('Nothing (tree stays open)'))
     vim.keymap.set('n', 'h', function()
@@ -2590,7 +2693,8 @@ function _G.BufTabline()
     for i, b in ipairs(listed_bufs()) do
       local name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ':t')
       if name == '' then name = '[No Name]' end
-      add_tab(i, name, b == cur, b, 'BufTablineClick', 'BufTablineClose', vim.bo[b].modified, false)
+      add_tab(i, name, b == cur, b, 'BufTablineClick', 'BufTablineClose', vim.bo[b].modified,
+        vim.b[b].neocode_preview == true) -- a preview file: italics
     end
   end
 
@@ -2752,7 +2856,10 @@ local function goto_buf(i)
 end
 
 -- a click on a buffer-line tab
-function _G.BufTablineClick(bufnr) show_buf(bufnr) end
+function _G.BufTablineClick(bufnr, clicks)
+  show_buf(bufnr)
+  if clicks == 2 then Preview.pin(bufnr) end -- double-click: keep the preview
+end
 
 ---------------------------------------------------------------------------
 -- 7a. Home page: what the editor shows when no file is open -- after the last
