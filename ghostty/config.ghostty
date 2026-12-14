@@ -32,5 +32,11 @@ keybind = cmd+digit_8=unbind
 keybind = cmd+9=unbind
 keybind = cmd+digit_9=unbind
 keybind = cmd+p=unbind
+keybind = cmd+r=unbind
 keybind = cmd+s=unbind
+
+# pop the focused herdr pane out into a new Ghostty window: a second herdr
+# client on the same session, workspace, tab and pane. Ghostty keybinds can't
+# run commands directly, so this types the script into the current pane.
+keybind = cmd+shift+g=text:~/.config/herdr/herdr-ghostty\n
 

@@ -1,11 +1,7 @@
 [user]
-	name = niklasfranz
-	email = nf.app@icloud.com
-	adress = nf.app@icloud.com
-[email]
-	adress = nf.app@icloud.com
+	name = Niklas Franz
 [core]
-	editor = hx
+	editor = nvim
 	excludesFile = ~/.dotfiles/git/.gitignore
 [init]
 	defaultBranch = main
