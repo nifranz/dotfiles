@@ -1484,7 +1484,7 @@ vim.api.nvim_create_autocmd({ 'WinEnter', 'BufEnter', 'ColorScheme' }, {
 -- or focus it (replacing a view of the other kind) and, pressed inside it,
 -- go back to the editor. Nothing that opens a file runs inside the review --
 -- it would put that file into a diff pane and tear the review apart -- so
--- Cmd+1..9, buffer-line clicks, + and the pickers first switch to the editor
+-- <Space>1..9, buffer-line clicks, + and the pickers first switch to the editor
 -- tab and do their work there; the review stays open in its tab. Cmd+B
 -- toggles the view's own file-list panel. Closing any piece of the view --
 -- q, Cmd+W, :close -- closes the whole view, never a half-torn review (a
@@ -1859,7 +1859,7 @@ vim.api.nvim_create_autocmd('TabEnter', {
 -- preview tab, a change opened in passing (Tab in the file list) replaces
 -- the previous passing one, shown in italics; it stays once you go into the
 -- diff (Enter, a click into a pane, <Space>gd from the file) or click its tab.
--- Cmd+1..9 pick these tabs while you're in the review, × removes one (the
+-- <Space>1..9 pick these tabs while you're in the review, × removes one (the
 -- last one closes the review).
 -- The review also stops putting files into the editor's tab list: diffview
 -- opens the working-tree side as the real file buffer and lists it; files
@@ -2571,7 +2571,7 @@ do
 end
 
 ---------------------------------------------------------------------------
--- 7. Buffer line: numbered buffers at the top, matching Cmd+1..9, styled
+-- 7. Buffer line: numbered buffers at the top, matching <Space>1..9, styled
 --    after herdr's tab bar: flat blocks on a dark bar, the current one filled
 --    blue, a + for a new buffer, a thin blue rule along the bottom (a coloured
 --    underline across every cell). While the tree or a panel has focus, the
@@ -2849,7 +2849,7 @@ local function show_buf(b)
   vim.cmd.buffer(b)
 end
 
--- Cmd+1..9: the editor's file tabs, or inside the review its own tabs
+-- <Space>1..9: the editor's file tabs, or inside the review its own tabs
 local function goto_buf(i)
   if dv_current() then return dv_tab_select(i) end
   show_buf(listed_bufs()[i])
@@ -3505,7 +3505,9 @@ local function dmap(mode, key, rhs, desc)
   if key:match('^S%-%a$') then map(mode, '<D-' .. key:sub(3):upper() .. '>', rhs, { desc = desc }) end
 end
 
-for i = 1, 9 do dmap({ 'n', 'i' }, tostring(i), function() goto_buf(i) end, 'Go to buffer ' .. i) end
+-- Tab selection on the leader key: <Space>1..9, in any view (goto_buf picks
+-- the editor's file tabs, or inside the review its own tabs)
+for i = 1, 9 do map('n', '<leader>' .. i, function() goto_buf(i) end, { desc = 'Go to buffer ' .. i }) end
 dmap({ 'n', 'i', 'v' }, 's', '<Cmd>write<CR>', 'Save')
 dmap('n', 'w', close_buf, 'Close buffer')
 dmap('n', 'b', sidebar_toggle, 'Toggle sidebar')
@@ -3595,6 +3597,15 @@ end, { desc = 'Commit (conventional, :emoji:)' })
 do
   local NS = vim.api.nvim_create_namespace('devops-menu')
   local GROUPS = { g = 'Git', h = 'Hunks', l = 'Line numbers', c = 'Conflicts' }
+  -- A run of keys listed in the panel as one entry (each key still works on
+  -- its own): the buffer numbers 1..9 all go to buffer N, so the menu shows
+  -- the range once instead of nine near-identical lines.
+  local RANGES = { { keys = '123456789', label = 'Go to buffer N' } }
+  local function range_of(k) -- the range covering key `k`, if any
+    for _, r in ipairs(RANGES) do
+      if r.keys:find(k, 1, true) then return r end
+    end
+  end
   local win, buf
 
   local function hl_apply()
@@ -3732,9 +3743,23 @@ do
       if vim.fn.getchar(1) == 0 then -- nothing typed ahead: show what can follow
         local items = {}
         for k, e in pairs(nexts) do
-          local label = e.label
-          if e.group then label = (prefix == '' and GROUPS[k]) or label or 'more' end
-          items[#items + 1] = { key = e.key, label = label or '', kind = e.group and 'group' or nil, sort = k:lower() .. k }
+          if not (prefix == '' and range_of(k)) then -- a range's keys: listed as the range below
+            local label = e.label
+            if e.group then label = (prefix == '' and GROUPS[k]) or label or 'more' end
+            items[#items + 1] = { key = e.key, label = label or '', kind = e.group and 'group' or nil, sort = k:lower() .. k }
+          end
+        end
+        if prefix == '' then -- one entry per range with at least one key mapped
+          for _, r in ipairs(RANGES) do
+            local first
+            for i = 1, #r.keys do
+              local k = r.keys:sub(i, i)
+              if nexts[k] and not first then first = k end
+            end
+            if first then
+              items[#items + 1] = { key = r.keys:sub(1, 1) .. '–' .. r.keys:sub(-1), label = r.label, sort = first:lower() .. first }
+            end
+          end
         end
         table.sort(items, function(a, b) return a.sort < b.sort end)
         local crumbs = { 'Space' }
