@@ -5,9 +5,9 @@ prefix = "cmd+k"
 new_tab = "cmd+t"
 switch_tab = "cmd+1..9"
 switch_workspace = "prefix+1..9"
-toggle_sidebar = "prefix+b"
+toggle_sidebar = ["prefix+b", "cmd+b"]
 resize_mode = "cmd+r"
-zoom = ["ctrl+alt+z"]            # keep the normal "zoom focused pane" on another key
+zoom = ["ctrl+alt+z"]                  # keep the normal "zoom focused pane" on another key
 
 [[keys.command]]
 key = "cmd+j"
