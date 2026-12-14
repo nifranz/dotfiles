@@ -106,12 +106,14 @@ tear the review apart): the pickers (`Cmd+E/P/R/T`, `Cmd+Shift+E/F/M`) switch to
 tab and do their work there, the review stays open in its tab (`Cmd+1..9` pick the review's own
 tabs while you're in it). `F12` in the working-tree pane jumps to the definition in the editor tab, from the same spot. `Cmd+B` toggles the view's
 own file-list panel — hidden → shown + focused, focused → hidden, exactly like the tree
-(width-matched at 34; `Enter`/`o`/`l`/double-click open the diff and move focus to it, `<Tab>`/`<S-Tab>` open the next/previous file and keep focus in the panel). In the diff panes `<Tab>`/`<S-Tab>` jump to the next/previous change in the current file instead, centred. Closing any piece of the view
+(width-matched at 34; a single click expands / collapses a folder or shows a change in passing with focus staying in the list, like the file tree; `Enter`/`o`/`l`/double-click open the diff and move focus to it, `<Tab>`/`<S-Tab>` open the next/previous file and keep focus in the panel). In the diff panes `<Tab>`/`<S-Tab>` jump to the next/previous change in the current file instead, centred. Closing any piece of the view
 — `q`, `Cmd+W`, `:close` — closes the whole view, never a half of it; `:q` quits Neovim (see below).
 
 **`:q` quits Neovim from any window** — file tree, diffview panels and panes, help, editor splits — instead of closing just that window (`:q!`, `:quit`, `:wq` and `:x` likewise; unsaved buffers still prompt). To close a single split use `Ctrl-w c` (`:close`); `Ctrl-w o` (`:only`) closes all other windows.
 
-**File tree** (nvim-tree): `l` open/expand, `h` collapse/close, `a` new file/folder, `r` rename, `d` delete, `c`/`p` copy/paste, `g?` help; `q` does nothing (close the tree with `<Space>b` / Cmd+B). The selected row gets a VS Code style background highlight and no caret cursor. Git changes show as VS Code style badges right-aligned at the end of the row — `U` untracked, `M` modified, `A` added, `R` renamed, `D` deleted, `!` conflict — with a dot on folders that contain changes (coloured like their most urgent change inside) and a dim dot on git-ignored files. File and folder names carry the same status colour as their badge.
+**Preview files** (VS Code's preview editor): a file opened from the tree (a click, `Enter`, `l`, `o`) opens as a preview — its tab in italics — and the next file opened from the tree replaces it while it is untouched. Editing or saving it keeps it, so does a double-click on the file in the tree or on its tab. A file already open for good stays that way.
+
+**File tree** (nvim-tree): a single click expands / collapses a folder or previews a file (focus stays in the tree), a double click opens a file for good and moves there; `l` open/expand, `h` collapse/close, `a` new file/folder, `r` rename, `d` delete, `c`/`p` copy/paste, `g?` help; `q` does nothing (close the tree with `<Space>b` / Cmd+B). The selected row gets a VS Code style background highlight and no caret cursor. Git changes show as VS Code style badges right-aligned at the end of the row — `U` untracked, `M` modified, `A` added, `R` renamed, `D` deleted, `!` conflict — with a dot on folders that contain changes (coloured like their most urgent change inside) and a dim dot on git-ignored files. File and folder names carry the same status colour as their badge.
 
 ## Workspaces & recent projects
 
